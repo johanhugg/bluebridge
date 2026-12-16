@@ -6,6 +6,7 @@ import ldac
 final class SystemAudioTap: PcmSource {
     let sampleRate: Int
     private(set) var peak: Float = 0
+    private(set) var trimmed = 0
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var deviceID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
@@ -111,12 +112,10 @@ final class SystemAudioTap: PcmSource {
             deadline = seconds.map { Date().addingTimeInterval($0) }
         }
         if let deadline, Date() > deadline { return nil }
-        let giveUp = Date().addingTimeInterval(2)
         while samples.count < needed {
-            if !condition.wait(until: giveUp) {
-                print("No audio arrived from the system tap for 2 s.")
-                return nil
-            }
+            if stopRequested { return nil }
+            if let deadline, Date() > deadline { return nil }
+            _ = condition.wait(until: Date().addingTimeInterval(0.25))
         }
         let chunk = samples.prefix(needed).map { sample -> Int32 in
             let scaled = max(-1, min(1, sample * gain))
@@ -153,26 +152,51 @@ final class SystemAudioTap: PcmSource {
         condition.lock()
         peak = max(peak, loudest)
         samples += incoming
-        let limit = sampleRate * 2
+        let limit = sampleRate * 2 * 150 / 1000
         if samples.count > limit {
-            samples.removeFirst(samples.count - limit)
+            let keep = sampleRate * 2 * 50 / 1000
+            samples.removeFirst(samples.count - keep)
+            trimmed += 1
         }
         condition.signal()
         condition.unlock()
     }
 
     private static func defaultOutputUID() -> String? {
+        var device = currentOutput()
+        let patience = Date().addingTimeInterval(5)
+        while let candidate = device, transport(of: candidate) == kAudioDeviceTransportTypeBluetooth, Date() < patience {
+            Thread.sleep(forTimeInterval: 0.2)
+            device = currentOutput()
+        }
+        guard let device else { return nil }
+
+        var uid: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceUID, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &uid) == noErr else { return nil }
+        return uid?.takeRetainedValue() as String?
+    }
+
+    private static func currentOutput() -> AudioObjectID? {
         var device = AudioObjectID(kAudioObjectUnknown)
         var size = UInt32(MemoryLayout<AudioObjectID>.size)
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain
         )
         guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr else { return nil }
+        return device == kAudioObjectUnknown ? nil : device
+    }
 
-        var uid: Unmanaged<CFString>?
-        size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
-        address.mSelector = kAudioDevicePropertyDeviceUID
-        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &uid) == noErr else { return nil }
-        return uid?.takeRetainedValue() as String?
+    private static func transport(of device: AudioObjectID) -> UInt32 {
+        var transport: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain
+        )
+        AudioObjectGetPropertyData(device, &address, 0, nil, &size, &transport)
+        return transport
     }
 }

@@ -62,6 +62,8 @@ header, one byte frame count, LDAC frames) in real time and finishes with CLOSE.
 In `--stream` mode the capture clock paces the stream: a packet goes out as
 soon as the tap has delivered enough audio for it. The LDAC sample rate follows
 the tap's rate, which is the rate of the Mac's default output device.
+The tap delivers nothing while no app is playing, so the stream simply pauses
+then. Buffered capture audio is capped at 150 ms to keep latency bounded.
 
 Not done: AVRCP volume, reconnect handling, adaptive bitrate, and nothing stops
 macOS from reconnecting its own audio to the device mid-stream.

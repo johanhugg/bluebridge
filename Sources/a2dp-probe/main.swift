@@ -133,6 +133,7 @@ if playTone || streamSystem {
     let clean = streamLdac(from: source, over: media, signalling: signalling, settings: settings)
     if let tap {
         print(String(format: "Loudest captured sample: %.3f (0 means the tap delivered only silence).", tap.peak))
+        print("Backlog trimmed \(tap.trimmed) time(s).")
         tap.stop()
     }
     let closed = signalling.request(.close, payload: [acceptor])
