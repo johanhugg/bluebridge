@@ -10,6 +10,14 @@ and lists the codecs the device advertises.
     .build/debug/a2dp-probe <address> --disconnect-first --play-ldac
                                                            # 5 s quiet 440 Hz tone over LDAC
 
+    .build/debug/a2dp-probe <address> --disconnect-first --stream
+                                                           # send all Mac audio over LDAC until Ctrl-C
+
+`--stream` captures system audio with a Core Audio process tap (macOS 14.2+,
+no virtual audio driver) and mutes the Mac's own output while it runs. The
+launching app needs "System Audio Recording" permission. `--volume` is a
+software gain (default 0.3); the headphones' own volume buttons still work.
+
 `--play-ldac` options: `--quality hq|sq|mq` (990/660/330 kbit/s, default sq),
 `--rate 44100|48000|88200|96000`, `--seconds N`, `--volume 0..1` (default 0.05).
 
@@ -50,6 +58,13 @@ These are private APIs and can change in any macOS update.
 After discovery the probe sends SET_CONFIGURATION for the LDAC endpoint, OPEN,
 opens the media channel, sends START, then paces RTP packets (12-byte RTP
 header, one byte frame count, LDAC frames) in real time and finishes with CLOSE.
+
+In `--stream` mode the capture clock paces the stream: a packet goes out as
+soon as the tap has delivered enough audio for it. The LDAC sample rate follows
+the tap's rate, which is the rate of the Mac's default output device.
+
+Not done: AVRCP volume, reconnect handling, adaptive bitrate, and nothing stops
+macOS from reconnecting its own audio to the device mid-stream.
 
 Daemon-side detail for a failed open:
 

@@ -6,6 +6,8 @@
     <string>local.a2dp-probe</string>
     <key>CFBundleName</key>
     <string>a2dp-probe</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>Captures system audio to send it to Bluetooth headphones over LDAC.</string>
     <key>NSBluetoothAlwaysUsageDescription</key>
     <string>Probes which A2DP codecs a paired Bluetooth audio device supports.</string>
 </dict>

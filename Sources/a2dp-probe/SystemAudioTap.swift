@@ -1,0 +1,178 @@
+import AudioToolbox
+import CoreAudio
+import Foundation
+import ldac
+
+final class SystemAudioTap: PcmSource {
+    let sampleRate: Int
+    private(set) var peak: Float = 0
+    private var tapID = AudioObjectID(kAudioObjectUnknown)
+    private var deviceID = AudioObjectID(kAudioObjectUnknown)
+    private var procID: AudioDeviceIOProcID?
+    private let condition = NSCondition()
+    private var samples: [Float] = []
+    private let gain: Float
+    private let seconds: Double?
+    private var deadline: Date?
+    private var started = false
+
+    init?(gain: Float, seconds: Double?) {
+        self.gain = gain
+        self.seconds = seconds
+
+        guard let outputUID = SystemAudioTap.defaultOutputUID() else {
+            print("No default output device.")
+            return nil
+        }
+
+        let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+        description.uuid = UUID()
+        description.muteBehavior = .mutedWhenTapped
+        description.isPrivate = true
+        var tap = AudioObjectID(kAudioObjectUnknown)
+        var status = AudioHardwareCreateProcessTap(description, &tap)
+        guard status == noErr else {
+            print("Could not create the system audio tap: \(status)")
+            return nil
+        }
+        tapID = tap
+
+        var format = AudioStreamBasicDescription()
+        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        var formatAddress = AudioObjectPropertyAddress(
+            mSelector: kAudioTapPropertyFormat, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain
+        )
+        status = AudioObjectGetPropertyData(tapID, &formatAddress, 0, nil, &size, &format)
+        guard status == noErr else {
+            print("Could not read the tap format: \(status)")
+            AudioHardwareDestroyProcessTap(tapID)
+            return nil
+        }
+        sampleRate = Int(format.mSampleRate)
+
+        let aggregate: [String: Any] = [
+            kAudioAggregateDeviceNameKey: "a2dp-probe",
+            kAudioAggregateDeviceUIDKey: UUID().uuidString,
+            kAudioAggregateDeviceMainSubDeviceKey: outputUID,
+            kAudioAggregateDeviceIsPrivateKey: true,
+            kAudioAggregateDeviceIsStackedKey: false,
+            kAudioAggregateDeviceTapAutoStartKey: true,
+            kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: outputUID]],
+            kAudioAggregateDeviceTapListKey: [[
+                kAudioSubTapDriftCompensationKey: true,
+                kAudioSubTapUIDKey: description.uuid.uuidString,
+            ]],
+        ]
+        var device = AudioObjectID(kAudioObjectUnknown)
+        status = AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &device)
+        guard status == noErr else {
+            print("Could not create the capture device: \(status)")
+            AudioHardwareDestroyProcessTap(tapID)
+            return nil
+        }
+        deviceID = device
+
+        status = AudioDeviceCreateIOProcIDWithBlock(&procID, deviceID, DispatchQueue(label: "a2dp-probe.capture")) { [weak self] _, input, _, _, _ in
+            self?.receive(input)
+        }
+        if status == noErr {
+            status = AudioDeviceStart(deviceID, procID)
+        }
+        guard status == noErr else {
+            print("Could not start capturing: \(status)")
+            stop()
+            return nil
+        }
+    }
+
+    func stop() {
+        if let procID {
+            AudioDeviceStop(deviceID, procID)
+            AudioDeviceDestroyIOProcID(deviceID, procID)
+        }
+        procID = nil
+        if deviceID != kAudioObjectUnknown {
+            AudioHardwareDestroyAggregateDevice(deviceID)
+            deviceID = AudioObjectID(kAudioObjectUnknown)
+        }
+        if tapID != kAudioObjectUnknown {
+            AudioHardwareDestroyProcessTap(tapID)
+            tapID = AudioObjectID(kAudioObjectUnknown)
+        }
+    }
+
+    func next() -> [Int32]? {
+        let needed = Int(LDACBT_ENC_LSU) * 2
+        condition.lock()
+        defer { condition.unlock() }
+        if !started {
+            started = true
+            samples.removeAll()
+            deadline = seconds.map { Date().addingTimeInterval($0) }
+        }
+        if let deadline, Date() > deadline { return nil }
+        let giveUp = Date().addingTimeInterval(2)
+        while samples.count < needed {
+            if !condition.wait(until: giveUp) {
+                print("No audio arrived from the system tap for 2 s.")
+                return nil
+            }
+        }
+        let chunk = samples.prefix(needed).map { sample -> Int32 in
+            let scaled = max(-1, min(1, sample * gain))
+            return Int32(Double(scaled) * Double(Int32.max))
+        }
+        samples.removeFirst(needed)
+        return chunk
+    }
+
+    private func receive(_ input: UnsafePointer<AudioBufferList>) {
+        let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
+        guard let first = buffers.first, let firstData = first.mData else { return }
+        let left = firstData.assumingMemoryBound(to: Float.self)
+        var incoming: [Float]
+        if first.mNumberChannels >= 2 {
+            let channels = Int(first.mNumberChannels)
+            let frames = Int(first.mDataByteSize) / MemoryLayout<Float>.size / channels
+            incoming = [Float](repeating: 0, count: frames * 2)
+            for frame in 0..<frames {
+                incoming[frame * 2] = left[frame * channels]
+                incoming[frame * 2 + 1] = left[frame * channels + 1]
+            }
+        } else {
+            let frames = Int(first.mDataByteSize) / MemoryLayout<Float>.size
+            let right = buffers.count > 1 ? buffers[1].mData?.assumingMemoryBound(to: Float.self) ?? left : left
+            incoming = [Float](repeating: 0, count: frames * 2)
+            for frame in 0..<frames {
+                incoming[frame * 2] = left[frame]
+                incoming[frame * 2 + 1] = right[frame]
+            }
+        }
+        let loudest = incoming.reduce(Float(0)) { max($0, abs($1)) }
+
+        condition.lock()
+        peak = max(peak, loudest)
+        samples += incoming
+        let limit = sampleRate * 2
+        if samples.count > limit {
+            samples.removeFirst(samples.count - limit)
+        }
+        condition.signal()
+        condition.unlock()
+    }
+
+    private static func defaultOutputUID() -> String? {
+        var device = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain
+        )
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr else { return nil }
+
+        var uid: Unmanaged<CFString>?
+        size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        address.mSelector = kAudioDevicePropertyDeviceUID
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &uid) == noErr else { return nil }
+        return uid?.takeRetainedValue() as String?
+    }
+}

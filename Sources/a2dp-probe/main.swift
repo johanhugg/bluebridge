@@ -21,10 +21,11 @@ func takeOption(_ name: String) -> String? {
 }
 
 let disconnectFirst = takeFlag("--disconnect-first")
-let playLdac = takeFlag("--play-ldac")
-let sampleRate = takeOption("--rate").flatMap(Int.init) ?? 48000
-let seconds = takeOption("--seconds").flatMap(Double.init) ?? 5
-let volume = takeOption("--volume").flatMap(Double.init) ?? 0.05
+let playTone = takeFlag("--play-ldac")
+let streamSystem = takeFlag("--stream")
+let requestedRate = takeOption("--rate").flatMap(Int.init) ?? 48000
+let requestedSeconds = takeOption("--seconds").flatMap(Double.init)
+let requestedVolume = takeOption("--volume").flatMap(Double.init)
 let qualityName = takeOption("--quality") ?? "sq"
 let qualities: [String: Int32] = ["hq": Int32(LDACBT_EQMID_HQ), "sq": Int32(LDACBT_EQMID_SQ), "mq": Int32(LDACBT_EQMID_MQ)]
 
@@ -33,6 +34,8 @@ guard let address = arguments.first else {
     Usage: a2dp-probe <bluetooth-address> [--disconnect-first]
            a2dp-probe <bluetooth-address> --disconnect-first --play-ldac
                       [--quality hq|sq|mq] [--rate 44100|48000|88200|96000] [--seconds 5] [--volume 0.05]
+           a2dp-probe <bluetooth-address> --disconnect-first --stream
+                      [--quality hq|sq|mq] [--seconds N] [--volume 0.3]
 
     Paired devices:
     """)
@@ -78,20 +81,29 @@ for endpoint in endpoints {
     }
 }
 
-if playLdac {
+if playTone || streamSystem {
     guard let sink = endpoints.first(where: { $0.isSink && $0.vendorCodec == .ldac }), let info = sink.codecInfo, info.count >= 10 else {
         fail("\nThe device has no LDAC endpoint.", code: 4)
     }
-    let settings = LdacSettings(sampleRate: sampleRate, quality: quality, seconds: seconds, toneHz: 440, amplitude: volume)
-    guard info[8] & settings.frequencyBit != 0 else {
-        fail("\nThe device does not support LDAC at \(sampleRate) Hz.", code: 4)
+
+    var tap: SystemAudioTap?
+    if streamSystem {
+        guard let created = SystemAudioTap(gain: Float(requestedVolume ?? 0.3), seconds: requestedSeconds) else {
+            fail("\nCould not capture system audio.", code: 4)
+        }
+        tap = created
+    }
+    let settings = LdacSettings(sampleRate: tap?.sampleRate ?? requestedRate, quality: quality)
+    guard let frequencyBit = settings.frequencyBit, info[8] & frequencyBit != 0 else {
+        tap?.stop()
+        fail("\nThe device does not support LDAC at \(settings.sampleRate) Hz.", code: 4)
     }
 
     let acceptor = sink.seid << 2
     let localSeid: UInt8 = 1 << 2
-    let configuration: [UInt8] = [acceptor, localSeid, 0x01, 0x00, 0x07, 0x0A] + info.prefix(8) + [settings.frequencyBit, UInt8(LDACBT_CHANNEL_MODE_STEREO)]
+    let configuration: [UInt8] = [acceptor, localSeid, 0x01, 0x00, 0x07, 0x0A] + info.prefix(8) + [frequencyBit, UInt8(LDACBT_CHANNEL_MODE_STEREO)]
 
-    print("\nConfiguring SEID \(sink.seid) for LDAC, \(sampleRate) Hz stereo, quality \(qualityName)…")
+    print("\nConfiguring SEID \(sink.seid) for LDAC, \(settings.sampleRate) Hz stereo, quality \(qualityName)…")
     guard let configured = signalling.request(.setConfiguration, payload: configuration), configured.accepted else {
         fail("SET_CONFIGURATION was rejected.", code: 5)
     }
@@ -107,8 +119,22 @@ if playLdac {
     guard let started = signalling.request(.start, payload: [acceptor]), started.accepted else {
         fail("START was rejected.", code: 5)
     }
-    print("Stream started. Playing a \(Int(settings.toneHz)) Hz tone for \(seconds) s…")
-    let clean = streamTone(over: media, signalling: signalling, settings: settings)
+
+    signal(SIGINT) { _ in stopRequested = true }
+    let source: PcmSource
+    if let tap {
+        print("Stream started. Mac audio now goes to the headphones; the Mac's own output is muted. Ctrl-C stops.")
+        source = tap
+    } else {
+        let seconds = requestedSeconds ?? 5
+        print("Stream started. Playing a 440 Hz tone for \(seconds) s…")
+        source = ToneSource(sampleRate: settings.sampleRate, seconds: seconds, amplitude: requestedVolume ?? 0.05)
+    }
+    let clean = streamLdac(from: source, over: media, signalling: signalling, settings: settings)
+    if let tap {
+        print(String(format: "Loudest captured sample: %.3f (0 means the tap delivered only silence).", tap.peak))
+        tap.stop()
+    }
     let closed = signalling.request(.close, payload: [acceptor])
     print(closed?.accepted == true ? "Stream closed cleanly." : "CLOSE was not acknowledged.")
     if !clean {

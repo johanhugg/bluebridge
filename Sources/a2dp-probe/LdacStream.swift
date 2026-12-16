@@ -2,60 +2,86 @@ import CoreBluetooth
 import Foundation
 import ldac
 
+var stopRequested = false
+
+protocol PcmSource {
+    func next() -> [Int32]?
+}
+
 struct LdacSettings {
     let sampleRate: Int
     let quality: Int32
-    let seconds: Double
-    let toneHz: Double
-    let amplitude: Double
 
-    var frequencyBit: UInt8 {
+    var frequencyBit: UInt8? {
         switch sampleRate {
         case 44100: return 0x20
+        case 48000: return 0x10
         case 88200: return 0x08
         case 96000: return 0x04
-        default: return 0x10
+        default: return nil
         }
     }
 
     var samplesPerFrame: Int { sampleRate > 48000 ? 512 : 256 }
 }
 
-func streamTone(over media: CBL2CAPChannel, signalling: SignallingChannel, settings: LdacSettings) -> Bool {
+final class ToneSource: PcmSource {
+    private let sampleRate: Double
+    private let toneHz = 440.0
+    private let amplitude: Double
+    private let totalFrames: Int
+    private var position = 0
+    private let start = Date()
+
+    init(sampleRate: Int, seconds: Double, amplitude: Double) {
+        self.sampleRate = Double(sampleRate)
+        self.amplitude = amplitude
+        totalFrames = Int(seconds * Double(sampleRate))
+    }
+
+    func next() -> [Int32]? {
+        let chunk = Int(LDACBT_ENC_LSU)
+        guard position + chunk <= totalFrames else { return nil }
+        let fadeFrames = sampleRate * 0.2
+        var pcm = [Int32](repeating: 0, count: chunk * 2)
+        for frame in 0..<chunk {
+            let at = Double(position + frame)
+            let fade = min(1, at / fadeFrames, (Double(totalFrames) - at) / fadeFrames)
+            let value = Int32(sin(2 * .pi * toneHz * at / sampleRate) * amplitude * fade * Double(Int32.max))
+            pcm[frame * 2] = value
+            pcm[frame * 2 + 1] = value
+        }
+        position += chunk
+        let delay = start.addingTimeInterval(Double(position) / sampleRate).timeIntervalSinceNow
+        if delay > 0 {
+            Thread.sleep(forTimeInterval: delay)
+        }
+        return pcm
+    }
+}
+
+func streamLdac(from source: PcmSource, over media: CBL2CAPChannel, signalling: SignallingChannel, settings: LdacSettings) -> Bool {
     guard let encoder = ldacBT_get_handle() else { return false }
     defer { ldacBT_free_handle(encoder) }
 
     let status = ldacBT_init_handle_encode(
-        encoder, 679, settings.quality, LDACBT_CHANNEL_MODE_STEREO, LDACBT_SMPL_FMT_S16, Int32(settings.sampleRate)
+        encoder, 679, settings.quality, LDACBT_CHANNEL_MODE_STEREO, LDACBT_SMPL_FMT_S32, Int32(settings.sampleRate)
     )
     guard status == 0 else {
         print("LDAC encoder init failed: \(ldacBT_get_error_code(encoder))")
         return false
     }
 
-    let chunk = Int(LDACBT_ENC_LSU)
-    let totalChunks = Int(settings.seconds * Double(settings.sampleRate)) / chunk
-    let fadeSamples = Double(settings.sampleRate) * 0.2
-    let totalSamples = Double(totalChunks * chunk)
-    var pcm = [Int16](repeating: 0, count: chunk * 2)
     var encoded = [UInt8](repeating: 0, count: 1024)
     var sequence: UInt16 = 0
     var timestamp: UInt32 = 0
     var packets = 0
     var bytes = 0
     var dropped = 0
+    var chunks = 0
     let start = Date()
 
-    for chunkIndex in 0..<totalChunks {
-        for sample in 0..<chunk {
-            let position = Double(chunkIndex * chunk + sample)
-            let fade = min(1, position / fadeSamples, (totalSamples - position) / fadeSamples)
-            let value = sin(2 * .pi * settings.toneHz * position / Double(settings.sampleRate)) * settings.amplitude * fade
-            let scaled = Int16(value * Double(Int16.max))
-            pcm[sample * 2] = scaled
-            pcm[sample * 2 + 1] = scaled
-        }
-
+    while !stopRequested, var pcm = source.next() {
         var used: Int32 = 0
         var size: Int32 = 0
         var frames: Int32 = 0
@@ -73,6 +99,10 @@ func streamTone(over media: CBL2CAPChannel, signalling: SignallingChannel, setti
                 UInt8(frames),
             ]
             packet += encoded.prefix(Int(size))
+            let patience = Date().addingTimeInterval(0.05)
+            while !media.outputStream.hasSpaceAvailable, Date() < patience {
+                usleep(1000)
+            }
             if media.outputStream.hasSpaceAvailable, media.outputStream.write(packet, maxLength: packet.count) == packet.count {
                 packets += 1
                 bytes += packet.count
@@ -83,18 +113,13 @@ func streamTone(over media: CBL2CAPChannel, signalling: SignallingChannel, setti
             timestamp &+= UInt32(Int(frames) * settings.samplesPerFrame)
         }
 
-        if chunkIndex % 64 == 0 {
+        chunks += 1
+        if chunks % 64 == 0 {
             signalling.serviceIncoming()
             if media.outputStream.streamStatus == .error || media.outputStream.streamStatus == .closed {
                 print("Media channel closed by the device after \(packets) packets.")
                 return false
             }
-        }
-
-        let due = start.addingTimeInterval(Double((chunkIndex + 1) * chunk) / Double(settings.sampleRate))
-        let delay = due.timeIntervalSinceNow
-        if delay > 0 {
-            Thread.sleep(forTimeInterval: delay)
         }
     }
 

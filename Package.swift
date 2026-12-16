@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "bluetooth-codec-probe",
-    platforms: [.macOS(.v12)],
+    platforms: [.macOS("14.2")],
     targets: [
         .target(
             name: "BluetoothPrivate",
