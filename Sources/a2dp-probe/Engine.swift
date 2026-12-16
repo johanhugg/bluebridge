@@ -25,8 +25,8 @@ enum BridgeQuality: String, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .hq: return "Best (990 kbit/s)"
-        case .sq: return "Standard (660 kbit/s)"
+        case .hq: return "Best (up to 990 kbit/s)"
+        case .sq: return "Standard (up to 660 kbit/s)"
         case .mq: return "Most stable (330 kbit/s)"
         }
     }
@@ -38,6 +38,7 @@ struct BridgeOptions {
     var quality: BridgeQuality = .sq
     var seconds: Double?
     var disconnectFirst = false
+    var adaptive = true
 }
 
 enum BridgePhase: Equatable {
@@ -62,12 +63,23 @@ final class BridgeEngine {
         log("Device: \(peer)")
 
         var tookOver = false
-        let signallingChannel = try openSignalling(manager: manager, peer: peer, options: options, tookOver: &tookOver)
-        let signalling = SignallingChannel(channel: signallingChannel)
-        Thread.sleep(forTimeInterval: 0.3)
-
-        onPhase(.discovering)
-        guard let endpoints = signalling.discoverEndpoints() else {
+        let opener = ChannelOpener(peer)
+        var session: (signalling: SignallingChannel, endpoints: [Endpoint])?
+        for attempt in 0..<3 where session == nil && !stopRequested {
+            if attempt > 0 {
+                log("The device did not answer, trying again…")
+                opener.discard()
+                Thread.sleep(forTimeInterval: 1)
+            }
+            let channel = try openSignalling(manager: manager, peer: peer, opener: opener, options: options, tookOver: &tookOver)
+            let signalling = SignallingChannel(channel: channel)
+            Thread.sleep(forTimeInterval: 0.3)
+            onPhase(.discovering)
+            if let endpoints = signalling.discoverEndpoints() {
+                session = (signalling, endpoints)
+            }
+        }
+        guard let (signalling, endpoints) = session else {
             throw BridgeError(message: "The device did not answer the codec query.", code: 3)
         }
         onEndpoints(endpoints)
@@ -84,40 +96,33 @@ final class BridgeEngine {
     }
 
     private func openSignalling(
-        manager: CBClassicManager, peer: CBClassicPeer, options: BridgeOptions, tookOver: inout Bool
+        manager: CBClassicManager, peer: CBClassicPeer, opener: ChannelOpener, options: BridgeOptions, tookOver: inout Bool
     ) throws -> CBL2CAPChannel {
-        func connectLink() throws {
-            guard peer.state() != peerConnected else { return }
-            log("Connecting to the device…")
+        var systemMayHoldAudio = systemHasConnection(address: options.address)
+        for _ in 0..<4 where !stopRequested {
             onPhase(.connecting)
-            manager.connect(peer, options: [:])
-            guard wait(upTo: 15, until: { peer.state() == peerConnected || stopRequested }), !stopRequested else {
-                throw BridgeError(message: "Could not connect. Is the device powered on and in range?", code: 2)
-            }
-            Thread.sleep(forTimeInterval: 2)
-        }
-
-        onPhase(.connecting)
-        try connectLink()
-        log("Opening AVDTP signalling channel (PSM 0x0019)…")
-        var channel = options.disconnectFirst ? nil : openChannel(peer)
-        for _ in 0..<3 where channel == nil {
-            log("Taking the device over from macOS audio…")
-            onPhase(.takingOver)
-            try connectLink()
-            tookOver = true
-            releaseSystemConnection(address: options.address)
-            for _ in 0..<20 where channel == nil && peer.state() == peerConnected {
-                channel = openChannel(peer)
-                if channel == nil {
-                    Thread.sleep(forTimeInterval: 0.05)
+            if peer.state() != peerConnected {
+                log("Connecting to the device…")
+                manager.connect(peer, options: [:])
+                guard wait(upTo: 15, until: { peer.state() == peerConnected || stopRequested }), !stopRequested else {
+                    throw BridgeError(message: "Could not connect. Is the device powered on and in range?", code: 2)
                 }
+                Thread.sleep(forTimeInterval: 2.5)
+                systemMayHoldAudio = true
             }
+            if systemMayHoldAudio {
+                log("Taking the device over from macOS audio…")
+                onPhase(.takingOver)
+                tookOver = true
+                releaseSystemConnection(address: options.address)
+                systemMayHoldAudio = false
+                Thread.sleep(forTimeInterval: 1)
+            }
+            log("Opening AVDTP signalling channel (PSM 0x0019)…")
+            if let channel = opener.attempt(timeout: 12) { return channel }
+            Thread.sleep(forTimeInterval: 1)
         }
-        guard let channel else {
-            throw BridgeError(message: "Could not open the audio control channel to the device.", code: 2)
-        }
-        return channel
+        throw BridgeError(message: "Could not open the audio control channel to the device.", code: 2)
     }
 
     private func stream(options: BridgeOptions, endpoints: [Endpoint], signalling: SignallingChannel, manager: CBClassicManager) throws {
@@ -141,7 +146,9 @@ final class BridgeEngine {
         }
         defer { capture?.stop() }
 
-        let settings = LdacSettings(sampleRate: capture?.sampleRate ?? toneSettings?.rate ?? 48000, quality: options.quality.eqmid)
+        let settings = LdacSettings(
+            sampleRate: capture?.sampleRate ?? toneSettings?.rate ?? 48000, quality: options.quality.eqmid, adaptive: options.adaptive
+        )
         guard let frequencyBit = settings.frequencyBit, info[8] & frequencyBit != 0 else {
             throw BridgeError(message: "The device does not support LDAC at \(settings.sampleRate) Hz.", code: 4)
         }
@@ -179,6 +186,13 @@ final class BridgeEngine {
             source = ToneSource(sampleRate: settings.sampleRate, seconds: tone.seconds, amplitude: tone.amplitude)
         }
         onPhase(.streaming(sampleRate: settings.sampleRate))
+        let keepAlive = ProcessInfo.processInfo.environment["LDAC_NO_KEEPALIVE"] == nil ? LinkKeepAlive(address: options.address) : nil
+        defer { keepAlive?.stop() }
+        let activity = ProcessInfo.processInfo.beginActivity(
+            options: [.userInitiated, .latencyCritical, .idleSystemSleepDisabled], reason: "Streaming audio to Bluetooth headphones"
+        )
+        defer { ProcessInfo.processInfo.endActivity(activity) }
+        Thread.current.qualityOfService = .userInteractive
 
         var failure: Error?
         var total = StreamStats()

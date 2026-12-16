@@ -59,15 +59,94 @@ func findPeer(_ manager: CBClassicManager, address rawAddress: String) throws ->
     return peer
 }
 
-func openChannel(_ peer: CBClassicPeer) -> CBL2CAPChannel? {
-    let answer = Locked<(done: Bool, channel: CBL2CAPChannel?)>((false, nil))
-    peer.connectL2CAPCallback = { channel, _ in
-        answer.set((true, channel))
+let channelAlreadyPending = 0x18
+
+final class ChannelOpener {
+    private let peer: CBClassicPeer
+    private let psm: UInt16
+    private let state = Locked<(results: [Int], channel: CBL2CAPChannel?)>(([], nil))
+    private let trace = ProcessInfo.processInfo.environment["LDAC_TRACE"] != nil
+    private lazy var callback: (CBL2CAPChannel?, Int) -> Void = { [state] channel, result in
+        var current = state.get()
+        current.results.append(result)
+        if let channel { current.channel = channel }
+        state.set(current)
     }
-    peer.openL2CAPChannel(avdtpPSM)
-    _ = wait(upTo: 10, until: { answer.get().done })
-    let channel = answer.get().channel
-    channel?.inputStream.open()
-    channel?.outputStream.open()
-    return channel
+
+    init(_ peer: CBClassicPeer, psm: UInt16 = avdtpPSM) {
+        self.peer = peer
+        self.psm = psm
+    }
+
+    func attempt(timeout: TimeInterval) -> CBL2CAPChannel? {
+        var current = state.get()
+        current.results = []
+        state.set(current)
+        peer.connectL2CAPCallback = callback
+        if current.channel == nil { peer.openL2CAPChannel(psm) }
+        let started = Date()
+        while Date().timeIntervalSince(started) < timeout, !stopRequested {
+            let now = state.get()
+            if now.channel != nil { break }
+            if now.results.contains(where: { $0 != channelAlreadyPending }) { break }
+            if peer.connectL2CAPCallback == nil { peer.connectL2CAPCallback = callback }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        let channel = state.get().channel
+        if trace {
+            let results = state.get().results.map { String(format: "0x%X", $0) }.joined(separator: ",")
+            print(String(format: "  open psm %d: %@ after %.1fs [%@]", psm, channel == nil ? "failed" : "ok", Date().timeIntervalSince(started), results))
+        }
+        channel?.inputStream.open()
+        channel?.outputStream.open()
+        return channel
+    }
+
+    func discard() {
+        let channel = state.get().channel
+        channel?.inputStream.close()
+        channel?.outputStream.close()
+        state.set(([], nil))
+    }
+}
+
+func openChannel(_ peer: CBClassicPeer, psm: UInt16 = avdtpPSM, timeout: TimeInterval = 6) -> CBL2CAPChannel? {
+    ChannelOpener(peer, psm: psm).attempt(timeout: timeout)
+}
+
+func systemHasConnection(address: String) -> Bool {
+    let dashed = address.lowercased().replacingOccurrences(of: ":", with: "-")
+    return IOBluetoothDevice(addressString: dashed)?.isConnected() ?? false
+}
+
+final class LinkKeepAlive {
+    private let lock = NSLock()
+    private var running = true
+
+    init(address: String, interval: TimeInterval = 5) {
+        Thread.detachNewThread { [self] in
+            guard let manager = try? makeManager(), let peer = try? findPeer(manager, address: address) else { return }
+            while isRunning() {
+                _ = openChannel(peer, psm: 0x0001, timeout: 2)
+                peer.connectL2CAPCallback = nil
+                var slept = 0.0
+                while slept < interval, isRunning() {
+                    Thread.sleep(forTimeInterval: 0.25)
+                    slept += 0.25
+                }
+            }
+        }
+    }
+
+    func stop() {
+        lock.lock()
+        running = false
+        lock.unlock()
+    }
+
+    private func isRunning() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return running
+    }
 }
