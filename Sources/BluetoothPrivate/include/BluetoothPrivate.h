@@ -10,6 +10,7 @@ NS_ASSUME_NONNULL_BEGIN
 
 @interface CBClassicManager : CBManager
 - (nullable CBClassicPeer *)retrievePeerWithAddress:(NSString *)address;
+- (void)connectPeer:(CBPeer *)peer options:(NSDictionary *)options;
 - (void)cancelPeerConnection:(CBPeer *)peer;
 @end
 

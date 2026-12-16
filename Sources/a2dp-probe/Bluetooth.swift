@@ -17,6 +17,11 @@ func listDevices() {
     }
 }
 
+func releaseSystemConnection(address: String) {
+    let dashed = address.lowercased().replacingOccurrences(of: ":", with: "-")
+    IOBluetoothDevice(addressString: dashed)?.closeConnection()
+}
+
 func makeManager() -> CBClassicManager {
     guard let manager = BTPMakeClassicManager(DispatchQueue(label: "a2dp-probe.bluetooth")) else {
         fail("CBClassicManager is not available on this macOS version.", code: 1)
@@ -40,20 +45,15 @@ func findPeer(_ manager: CBClassicManager, address rawAddress: String) -> CBClas
 
 func openChannel(_ peer: CBClassicPeer) -> CBL2CAPChannel? {
     var opened: CBL2CAPChannel?
-    var openResult = 0
     var answered = false
-    peer.connectL2CAPCallback = { channel, result in
+    peer.connectL2CAPCallback = { channel, _ in
         DispatchQueue.main.async {
             opened = channel
-            openResult = result
             answered = true
         }
     }
     peer.openL2CAPChannel(avdtpPSM)
     _ = wait(upTo: 10, until: { answered })
-    if openResult != 0 {
-        print("Channel open result: \(openResult)")
-    }
     opened?.inputStream.open()
     opened?.outputStream.open()
     return opened

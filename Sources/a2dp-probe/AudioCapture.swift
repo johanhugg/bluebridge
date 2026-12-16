@@ -3,13 +3,15 @@ import CoreAudio
 import Foundation
 import ldac
 
-final class SystemAudioTap: PcmSource {
-    let sampleRate: Int
+final class AudioCapture: PcmSource {
+    private(set) var sampleRate = 0
     private(set) var peak: Float = 0
     private(set) var trimmed = 0
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var deviceID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
+    private var ownsDevice = false
+    private var previousOutput: AudioObjectID?
     private let condition = NSCondition()
     private var samples: [Float] = []
     private let gain: Float
@@ -17,13 +19,57 @@ final class SystemAudioTap: PcmSource {
     private var deadline: Date?
     private var started = false
 
-    init?(gain: Float, seconds: Double?) {
+    private init(gain: Float, seconds: Double?) {
         self.gain = gain
         self.seconds = seconds
+    }
 
-        guard let outputUID = SystemAudioTap.defaultOutputUID() else {
+    static func systemTap(gain: Float, seconds: Double?) -> AudioCapture? {
+        let capture = AudioCapture(gain: gain, seconds: seconds)
+        return capture.startTap() ? capture : nil
+    }
+
+    static func inputDevice(named name: String, rate: Int?, makeDefaultOutput: Bool, gain: Float, seconds: Double?) -> AudioCapture? {
+        let capture = AudioCapture(gain: gain, seconds: seconds)
+        return capture.startDevice(named: name, rate: rate, makeDefaultOutput: makeDefaultOutput) ? capture : nil
+    }
+
+    private func startDevice(named name: String, rate: Int?, makeDefaultOutput: Bool) -> Bool {
+        guard let device = AudioCapture.device(named: name) else {
+            print("No audio device with \"\(name)\" in its name.")
+            return false
+        }
+        deviceID = device
+
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyNominalSampleRate, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain
+        )
+        var nominal = Float64(0)
+        var size = UInt32(MemoryLayout<Float64>.size)
+        AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &nominal)
+        if let rate, Int(nominal) != rate {
+            var wanted = Float64(rate)
+            let status = AudioObjectSetPropertyData(deviceID, &address, 0, nil, size, &wanted)
+            if status != noErr {
+                print("Could not set \(name) to \(rate) Hz: \(status)")
+                return false
+            }
+            Thread.sleep(forTimeInterval: 0.5)
+            AudioObjectGetPropertyData(deviceID, &address, 0, nil, &size, &nominal)
+        }
+        sampleRate = Int(nominal)
+
+        if makeDefaultOutput {
+            previousOutput = AudioCapture.currentOutput()
+            AudioCapture.setDefaultOutput(deviceID)
+        }
+        return startIO()
+    }
+
+    private func startTap() -> Bool {
+        guard let outputUID = AudioCapture.defaultOutputUID() else {
             print("No default output device.")
-            return nil
+            return false
         }
 
         let description = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
@@ -34,7 +80,7 @@ final class SystemAudioTap: PcmSource {
         var status = AudioHardwareCreateProcessTap(description, &tap)
         guard status == noErr else {
             print("Could not create the system audio tap: \(status)")
-            return nil
+            return false
         }
         tapID = tap
 
@@ -46,8 +92,8 @@ final class SystemAudioTap: PcmSource {
         status = AudioObjectGetPropertyData(tapID, &formatAddress, 0, nil, &size, &format)
         guard status == noErr else {
             print("Could not read the tap format: \(status)")
-            AudioHardwareDestroyProcessTap(tapID)
-            return nil
+            stop()
+            return false
         }
         sampleRate = Int(format.mSampleRate)
 
@@ -68,12 +114,16 @@ final class SystemAudioTap: PcmSource {
         status = AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &device)
         guard status == noErr else {
             print("Could not create the capture device: \(status)")
-            AudioHardwareDestroyProcessTap(tapID)
-            return nil
+            stop()
+            return false
         }
         deviceID = device
+        ownsDevice = true
+        return startIO()
+    }
 
-        status = AudioDeviceCreateIOProcIDWithBlock(&procID, deviceID, DispatchQueue(label: "a2dp-probe.capture")) { [weak self] _, input, _, _, _ in
+    private func startIO() -> Bool {
+        var status = AudioDeviceCreateIOProcIDWithBlock(&procID, deviceID, DispatchQueue(label: "a2dp-probe.capture")) { [weak self] _, input, _, _, _ in
             self?.receive(input)
         }
         if status == noErr {
@@ -82,8 +132,9 @@ final class SystemAudioTap: PcmSource {
         guard status == noErr else {
             print("Could not start capturing: \(status)")
             stop()
-            return nil
+            return false
         }
+        return true
     }
 
     func stop() {
@@ -92,10 +143,14 @@ final class SystemAudioTap: PcmSource {
             AudioDeviceDestroyIOProcID(deviceID, procID)
         }
         procID = nil
-        if deviceID != kAudioObjectUnknown {
-            AudioHardwareDestroyAggregateDevice(deviceID)
-            deviceID = AudioObjectID(kAudioObjectUnknown)
+        if let previousOutput {
+            AudioCapture.setDefaultOutput(previousOutput)
         }
+        previousOutput = nil
+        if ownsDevice, deviceID != kAudioObjectUnknown {
+            AudioHardwareDestroyAggregateDevice(deviceID)
+        }
+        deviceID = AudioObjectID(kAudioObjectUnknown)
         if tapID != kAudioObjectUnknown {
             AudioHardwareDestroyProcessTap(tapID)
             tapID = AudioObjectID(kAudioObjectUnknown)
@@ -198,5 +253,34 @@ final class SystemAudioTap: PcmSource {
         )
         AudioObjectGetPropertyData(device, &address, 0, nil, &size, &transport)
         return transport
+    }
+
+    private static func setDefaultOutput(_ device: AudioObjectID) {
+        var target = device
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultOutputDevice, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain
+        )
+        AudioObjectSetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, UInt32(MemoryLayout<AudioObjectID>.size), &target)
+    }
+
+    private static func device(named name: String) -> AudioObjectID? {
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain
+        )
+        var size = UInt32(0)
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size) == noErr else { return nil }
+        var devices = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &devices) == noErr else { return nil }
+
+        return devices.first { device in
+            var label: Unmanaged<CFString>?
+            var labelSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+            var nameAddress = AudioObjectPropertyAddress(
+                mSelector: kAudioObjectPropertyName, mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain
+            )
+            guard AudioObjectGetPropertyData(device, &nameAddress, 0, nil, &labelSize, &label) == noErr else { return false }
+            let text = label?.takeRetainedValue() as String? ?? ""
+            return text.localizedCaseInsensitiveContains(name)
+        }
     }
 }

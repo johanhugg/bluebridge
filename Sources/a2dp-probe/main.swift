@@ -23,7 +23,9 @@ func takeOption(_ name: String) -> String? {
 let disconnectFirst = takeFlag("--disconnect-first")
 let playTone = takeFlag("--play-ldac")
 let streamSystem = takeFlag("--stream")
-let requestedRate = takeOption("--rate").flatMap(Int.init) ?? 48000
+let captureDevice = takeOption("--from-device")
+let makeDefaultOutput = takeFlag("--set-default")
+let requestedRate = takeOption("--rate").flatMap(Int.init)
 let requestedSeconds = takeOption("--seconds").flatMap(Double.init)
 let requestedVolume = takeOption("--volume").flatMap(Double.init)
 let qualityName = takeOption("--quality") ?? "sq"
@@ -36,6 +38,8 @@ guard let address = arguments.first else {
                       [--quality hq|sq|mq] [--rate 44100|48000|88200|96000] [--seconds 5] [--volume 0.05]
            a2dp-probe <bluetooth-address> --disconnect-first --stream
                       [--quality hq|sq|mq] [--seconds N] [--volume 0.3]
+           a2dp-probe <bluetooth-address> --disconnect-first --from-device BlackHole [--set-default]
+                      [--quality hq|sq|mq] [--rate 44100|48000|88200|96000] [--seconds N] [--volume 1]
 
     Paired devices:
     """)
@@ -50,17 +54,34 @@ let manager = makeManager()
 let peer = findPeer(manager, address: address)
 print("Device: \(peer)")
 
-var tookOver = false
-if disconnectFirst, peer.state() == peerConnected {
-    print("Disconnecting the device from macOS audio…")
-    manager.cancelPeerConnection(peer)
-    RunLoop.current.run(until: Date().addingTimeInterval(0.05))
-    tookOver = true
+func connectLink() {
+    guard peer.state() != peerConnected else { return }
+    print("Connecting to the device…")
+    manager.connect(peer, options: [:])
+    guard wait(upTo: 15, until: { peer.state() == peerConnected }) else {
+        fail("Could not connect. Is the device powered on and in range?", code: 2)
+    }
+    RunLoop.current.run(until: Date().addingTimeInterval(2))
 }
 
+connectLink()
 print("Opening AVDTP signalling channel (PSM 0x0019)…")
-guard let signallingChannel = openChannel(peer) else {
-    fail("Could not open the channel. If macOS is using the device for audio, retry with --disconnect-first.", code: 2)
+var tookOver = false
+var signallingAttempt = disconnectFirst ? nil : openChannel(peer)
+for _ in 0..<3 where signallingAttempt == nil {
+    print("Taking the device over from macOS audio…")
+    connectLink()
+    tookOver = true
+    releaseSystemConnection(address: address)
+    for _ in 0..<20 where signallingAttempt == nil && peer.state() == peerConnected {
+        signallingAttempt = openChannel(peer)
+        if signallingAttempt == nil {
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+        }
+    }
+}
+guard let signallingChannel = signallingAttempt else {
+    fail("Could not open the AVDTP channel.", code: 2)
 }
 let signalling = SignallingChannel(channel: signallingChannel)
 RunLoop.current.run(until: Date().addingTimeInterval(0.3))
@@ -81,19 +102,24 @@ for endpoint in endpoints {
     }
 }
 
-if playTone || streamSystem {
+if playTone || streamSystem || captureDevice != nil {
     guard let sink = endpoints.first(where: { $0.isSink && $0.vendorCodec == .ldac }), let info = sink.codecInfo, info.count >= 10 else {
         fail("\nThe device has no LDAC endpoint.", code: 4)
     }
 
-    var tap: SystemAudioTap?
-    if streamSystem {
-        guard let created = SystemAudioTap(gain: Float(requestedVolume ?? 0.3), seconds: requestedSeconds) else {
-            fail("\nCould not capture system audio.", code: 4)
-        }
-        tap = created
+    var tap: AudioCapture?
+    if let captureDevice {
+        tap = AudioCapture.inputDevice(
+            named: captureDevice, rate: requestedRate, makeDefaultOutput: makeDefaultOutput,
+            gain: Float(requestedVolume ?? 1), seconds: requestedSeconds
+        )
+    } else if streamSystem {
+        tap = AudioCapture.systemTap(gain: Float(requestedVolume ?? 0.3), seconds: requestedSeconds)
     }
-    let settings = LdacSettings(sampleRate: tap?.sampleRate ?? requestedRate, quality: quality)
+    if tap == nil, !playTone {
+        fail("\nCould not capture audio.", code: 4)
+    }
+    let settings = LdacSettings(sampleRate: tap?.sampleRate ?? requestedRate ?? 48000, quality: quality)
     guard let frequencyBit = settings.frequencyBit, info[8] & frequencyBit != 0 else {
         tap?.stop()
         fail("\nThe device does not support LDAC at \(settings.sampleRate) Hz.", code: 4)
@@ -123,7 +149,9 @@ if playTone || streamSystem {
     signal(SIGINT) { _ in stopRequested = true }
     let source: PcmSource
     if let tap {
-        print("Stream started. Mac audio now goes to the headphones; the Mac's own output is muted. Ctrl-C stops.")
+        print(captureDevice == nil
+            ? "Stream started. Mac audio now goes to the headphones; the Mac's own output is muted. Ctrl-C stops."
+            : "Stream started. Audio played to \(captureDevice ?? "") now goes to the headphones. Ctrl-C stops.")
         source = tap
     } else {
         let seconds = requestedSeconds ?? 5
@@ -132,7 +160,7 @@ if playTone || streamSystem {
     }
     let clean = streamLdac(from: source, over: media, signalling: signalling, settings: settings)
     if let tap {
-        print(String(format: "Loudest captured sample: %.3f (0 means the tap delivered only silence).", tap.peak))
+        print(String(format: "Loudest captured sample: %.3f (0 means only silence was captured).", tap.peak))
         print("Backlog trimmed \(tap.trimmed) time(s).")
         tap.stop()
     }
