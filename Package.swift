@@ -1,0 +1,28 @@
+// swift-tools-version:5.9
+import PackageDescription
+
+let package = Package(
+    name: "bluetooth-codec-probe",
+    platforms: [.macOS(.v12)],
+    targets: [
+        .target(
+            name: "BluetoothPrivate",
+            path: "Sources/BluetoothPrivate",
+            linkerSettings: [.linkedFramework("CoreBluetooth")]
+        ),
+        .executableTarget(
+            name: "a2dp-probe",
+            dependencies: ["BluetoothPrivate"],
+            path: "Sources/a2dp-probe",
+            linkerSettings: [
+                .linkedFramework("IOBluetooth"),
+                .unsafeFlags([
+                    "-Xlinker", "-sectcreate",
+                    "-Xlinker", "__TEXT",
+                    "-Xlinker", "__info_plist",
+                    "-Xlinker", "Support/Info.plist",
+                ]),
+            ]
+        ),
+    ]
+)
