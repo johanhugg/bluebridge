@@ -87,7 +87,7 @@ final class BridgeModel: ObservableObject {
         engine.onStats = { [weak self] stats, capture in
             let trimmed = capture?.trimmed ?? 0
             DispatchQueue.main.async {
-                self?.detail = String(format: "%.0f kbit/s · %d dropped · %d skips", stats.kbps, stats.dropped, trimmed)
+                self?.detail = String(format: "%d kbit/s LDAC · %d skips", ldacLadderKbps[stats.level], trimmed + stats.dropped)
             }
         }
 

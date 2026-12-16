@@ -30,6 +30,8 @@ let requestedRate = takeOption("--rate").flatMap(Int.init)
 let requestedSeconds = takeOption("--seconds").flatMap(Double.init)
 let requestedVolume = takeOption("--volume").flatMap(Double.init)
 let qualityName = takeOption("--quality") ?? "sq"
+let debug = takeFlag("--debug")
+let fixedBitrate = takeFlag("--no-adapt")
 
 guard let address = arguments.first else {
     print("""
@@ -55,6 +57,7 @@ guard let quality = BridgeQuality(rawValue: qualityName) else {
 }
 
 var options = BridgeOptions(address: address, quality: quality, seconds: requestedSeconds, disconnectFirst: disconnectFirst)
+options.adaptive = !fixedBitrate
 if let captureDevice {
     options.source = .device(name: captureDevice, rate: requestedRate, makeDefaultOutput: makeDefaultOutput, gain: Float(requestedVolume ?? 1))
 } else if streamSystem {
@@ -77,6 +80,16 @@ engine.onEndpoints = { endpoints in
             default: print(String(format: "  capability 0x%02X: %@", capability.category, hex(capability.data)))
             }
         }
+    }
+}
+if debug {
+    engine.onStats = { stats, capture in
+        let capture = capture?.takeDiagnostics()
+        print(String(
+            format: "t=%3.0fs %4.0f kbit/s target=%d drop=%d blocked=%3.0fms gap=%3.0fms enc=%4.1fms backlog=%3.0fms cbgap=%3.0fms",
+            stats.seconds, stats.kbps, ldacLadderKbps[stats.level], stats.dropped, stats.blockedMs, stats.maxGapMs, stats.maxEncodeMs,
+            capture?.backlogMs ?? 0, capture?.callbackGapMs ?? 0
+        ))
     }
 }
 signal(SIGINT) { _ in stopRequested = true }

@@ -9,7 +9,13 @@ struct StreamStats {
     var dropped = 0
     var kbps = 0.0
     var seconds = 0.0
+    var blockedMs = 0.0
+    var maxGapMs = 0.0
+    var maxEncodeMs = 0.0
+    var level = 0
 }
+
+let ldacLadderKbps = [990, 660, 492, 396, 330]
 
 protocol PcmSource {
     func next() -> [Int32]?
@@ -18,6 +24,15 @@ protocol PcmSource {
 struct LdacSettings {
     let sampleRate: Int
     let quality: Int32
+    var adaptive = true
+
+    var ceilingLevel: Int {
+        switch quality {
+        case Int32(LDACBT_EQMID_HQ): return 0
+        case Int32(LDACBT_EQMID_SQ): return 1
+        default: return 4
+        }
+    }
 
     var frequencyBit: UInt8? {
         switch sampleRate {
@@ -29,7 +44,7 @@ struct LdacSettings {
         }
     }
 
-    var samplesPerFrame: Int { sampleRate > 48000 ? 512 : 256 }
+    var samplesPerFrame: Int { sampleRate > 48000 ? 256 : 128 }
 }
 
 final class ToneSource: PcmSource {
@@ -91,12 +106,27 @@ func streamLdac(
     let start = Date()
     var windowStart = Date()
     var windowBytes = 0
+    var blocked = 0.0
+    var maxGap = 0.0
+    var maxEncode = 0.0
+    var lastSend = Date()
+    let floorLevel = ldacLadderKbps.count - 1
+    var level = settings.ceilingLevel
+    var pressure = 0.0
+    var pressureWindow = Date()
+    var lastStepDown = Date.distantPast
+    var lastStepUp = Date.distantPast
+    var calmSince = Date()
+    var holdSeconds = 5.0
 
     while !stopRequested, var pcm = source.next() {
         var used: Int32 = 0
         var size: Int32 = 0
         var frames: Int32 = 0
-        guard ldacBT_encode(encoder, &pcm, &used, &encoded, &size, &frames) == 0 else {
+        let encodeStart = Date()
+        let encodeStatus = ldacBT_encode(encoder, &pcm, &used, &encoded, &size, &frames)
+        maxEncode = max(maxEncode, Date().timeIntervalSince(encodeStart))
+        guard encodeStatus == 0 else {
             throw BridgeError(message: "LDAC encode failed: \(ldacBT_get_error_code(encoder))", code: 6)
         }
 
@@ -109,10 +139,39 @@ func streamLdac(
                 UInt8(frames),
             ]
             packet += encoded.prefix(Int(size))
-            let patience = Date().addingTimeInterval(0.05)
+            let waitStart = Date()
+            let patience = waitStart.addingTimeInterval(0.05)
             while !media.outputStream.hasSpaceAvailable, Date() < patience {
-                usleep(1000)
+                usleep(500)
             }
+            let waited = Date().timeIntervalSince(waitStart)
+            blocked += waited
+            pressure += waited
+            if settings.adaptive {
+                let now = Date()
+                if now.timeIntervalSince(pressureWindow) >= 0.25 {
+                    if pressure > 0.03 {
+                        calmSince = now
+                        if level < floorLevel, now.timeIntervalSince(lastStepDown) >= 0.25,
+                           ldacBT_alter_eqmid_priority(encoder, LDACBT_EQMID_INC_CONNECTION) == 0 {
+                            level += 1
+                            lastStepDown = now
+                            if now.timeIntervalSince(lastStepUp) < 10 {
+                                holdSeconds = min(holdSeconds * 2, 60)
+                            }
+                        }
+                    } else if level > settings.ceilingLevel, now.timeIntervalSince(calmSince) >= holdSeconds,
+                              ldacBT_alter_eqmid_priority(encoder, LDACBT_EQMID_INC_QUALITY) == 0 {
+                        level -= 1
+                        lastStepUp = now
+                        calmSince = now
+                    }
+                    pressure = 0
+                    pressureWindow = now
+                }
+            }
+            maxGap = max(maxGap, Date().timeIntervalSince(lastSend))
+            lastSend = Date()
             if media.outputStream.hasSpaceAvailable, media.outputStream.write(packet, maxLength: packet.count) == packet.count {
                 packets += 1
                 bytes += packet.count
@@ -130,10 +189,14 @@ func streamLdac(
             if window >= 1 {
                 onStats(StreamStats(
                     packets: packets, dropped: dropped, kbps: Double(windowBytes * 8) / window / 1000,
-                    seconds: Date().timeIntervalSince(start)
+                    seconds: Date().timeIntervalSince(start), blockedMs: blocked * 1000, maxGapMs: maxGap * 1000,
+                    maxEncodeMs: maxEncode * 1000, level: level
                 ))
                 windowStart = Date()
                 windowBytes = 0
+                blocked = 0
+                maxGap = 0
+                maxEncode = 0
             }
             signalling.serviceIncoming()
             if media.outputStream.streamStatus == .error || media.outputStream.streamStatus == .closed {

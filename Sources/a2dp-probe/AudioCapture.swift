@@ -7,6 +7,9 @@ final class AudioCapture: PcmSource {
     private(set) var sampleRate = 0
     private(set) var peak: Float = 0
     private(set) var trimmed = 0
+    private var backlogHigh = 0
+    private var callbackGapHigh = 0.0
+    private var lastCallback = Date()
     private var tapID = AudioObjectID(kAudioObjectUnknown)
     private var deviceID = AudioObjectID(kAudioObjectUnknown)
     private var procID: AudioDeviceIOProcID?
@@ -132,7 +135,7 @@ final class AudioCapture: PcmSource {
     }
 
     private func startIO() -> Bool {
-        var status = AudioDeviceCreateIOProcIDWithBlock(&procID, deviceID, DispatchQueue(label: "a2dp-probe.capture")) { [weak self] _, input, _, _, _ in
+        var status = AudioDeviceCreateIOProcIDWithBlock(&procID, deviceID, DispatchQueue(label: "a2dp-probe.capture", qos: .userInteractive)) { [weak self] _, input, _, _, _ in
             self?.receive(input)
         }
         if status == noErr {
@@ -164,6 +167,15 @@ final class AudioCapture: PcmSource {
             AudioHardwareDestroyProcessTap(tapID)
             tapID = AudioObjectID(kAudioObjectUnknown)
         }
+    }
+
+    func takeDiagnostics() -> (backlogMs: Double, callbackGapMs: Double) {
+        condition.lock()
+        defer { condition.unlock() }
+        let result = (Double(backlogHigh) / 2 / Double(max(sampleRate, 1)) * 1000, callbackGapHigh * 1000)
+        backlogHigh = 0
+        callbackGapHigh = 0
+        return result
     }
 
     func next() -> [Int32]? {
@@ -216,7 +228,10 @@ final class AudioCapture: PcmSource {
 
         condition.lock()
         peak = max(peak, loudest)
+        callbackGapHigh = max(callbackGapHigh, Date().timeIntervalSince(lastCallback))
+        lastCallback = Date()
         samples += incoming
+        backlogHigh = max(backlogHigh, samples.count)
         let limit = sampleRate * 2 * 150 / 1000
         if samples.count > limit {
             let keep = sampleRate * 2 * 50 / 1000
