@@ -1,165 +1,50 @@
 import BluetoothPrivate
 import CoreBluetooth
 import Foundation
-import IOBluetooth
-
-let avdtpPSM: UInt16 = 0x0019
-let discoverSignal: UInt8 = 0x01
-let getCapabilitiesSignal: UInt8 = 0x02
-let getAllCapabilitiesSignal: UInt8 = 0x0C
-let peerConnected = 2
-
-struct Endpoint {
-    let seid: UInt8
-    let inUse: Bool
-    let isSink: Bool
-}
-
-let vendorCodecs: [UInt64: String] = [
-    0x012D_00AA: "LDAC",
-    0x004F_0001: "aptX",
-    0x00D7_0024: "aptX HD",
-    0x00D7_00AD: "aptX Adaptive",
-    0x000A_0002: "aptX Low Latency",
-    0x000A_0104: "aptX TWS+",
-    0x0075_0103: "Samsung Scalable",
-    0x053A_4C32: "LHDC v2",
-    0x053A_4C33: "LHDC v3",
-    0x053A_4C35: "LHDC v5",
-    0x08A9_0001: "LC3plus",
-    0x00E0_0001: "Opus (Google)",
-]
-
-func hex(_ bytes: [UInt8]) -> String {
-    bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
-}
-
-func fail(_ message: String, code: Int32) -> Never {
-    print(message)
-    exit(code)
-}
-
-func wait(upTo seconds: TimeInterval, until condition: () -> Bool) -> Bool {
-    let deadline = Date().addingTimeInterval(seconds)
-    while !condition() {
-        if Date() > deadline { return false }
-        RunLoop.current.run(until: Date().addingTimeInterval(0.05))
-    }
-    return true
-}
-
-func describeCodec(_ info: [UInt8]) -> String {
-    guard info.count >= 2 else { return "malformed codec capability: \(hex(info))" }
-    let rest = Array(info.dropFirst(2))
-    guard info[0] >> 4 == 0 else { return "non-audio media type \(info[0] >> 4)" }
-    switch info[1] {
-    case 0x00: return "SBC  [\(hex(rest))]"
-    case 0x01: return "MPEG-1,2 Audio  [\(hex(rest))]"
-    case 0x02: return "AAC  [\(hex(rest))]"
-    case 0x03: return "MPEG-D USAC  [\(hex(rest))]"
-    case 0x04: return "ATRAC  [\(hex(rest))]"
-    case 0xFF:
-        guard rest.count >= 6 else { return "vendor codec, malformed: \(hex(rest))" }
-        let vendor = UInt32(rest[0]) | UInt32(rest[1]) << 8 | UInt32(rest[2]) << 16 | UInt32(rest[3]) << 24
-        let codec = UInt16(rest[4]) | UInt16(rest[5]) << 8
-        let name = vendorCodecs[UInt64(vendor) << 16 | UInt64(codec)] ?? "unknown vendor codec"
-        return String(format: "%@  (vendor 0x%04X, codec 0x%04X)  [%@]", name, vendor, codec, hex(Array(rest.dropFirst(6))))
-    default:
-        return String(format: "unknown codec type 0x%02X  [%@]", info[1], hex(rest))
-    }
-}
-
-final class SignallingChannel {
-    private let channel: CBL2CAPChannel
-    private var label: UInt8 = 0
-
-    init(channel: CBL2CAPChannel) {
-        self.channel = channel
-        channel.inputStream.open()
-        channel.outputStream.open()
-    }
-
-    func request(_ signal: UInt8, payload: [UInt8]) -> (accepted: Bool, payload: [UInt8])? {
-        label = (label + 1) & 0x0F
-        let packet: [UInt8] = [label << 4, signal] + payload
-        guard channel.outputStream.write(packet, maxLength: packet.count) == packet.count else { return nil }
-
-        var assembled: [UInt8] = []
-        while let bytes = readPacket() {
-            let packetType = (bytes[0] >> 2) & 0x03
-            let messageType = bytes[0] & 0x03
-            guard messageType != 0, bytes[0] >> 4 == label else { continue }
-            switch packetType {
-            case 0: return (messageType == 2, Array(bytes.dropFirst(2)))
-            case 1: assembled = Array(bytes.dropFirst(3))
-            case 2: assembled += bytes.dropFirst(1)
-            default: return (messageType == 2, assembled + bytes.dropFirst(1))
-            }
-        }
-        return nil
-    }
-
-    private func readPacket() -> [UInt8]? {
-        guard wait(upTo: 5, until: { channel.inputStream.hasBytesAvailable }) else { return nil }
-        var buffer = [UInt8](repeating: 0, count: 4096)
-        let count = channel.inputStream.read(&buffer, maxLength: buffer.count)
-        return count > 0 ? Array(buffer.prefix(count)) : nil
-    }
-}
-
-func printCapabilities(_ payload: [UInt8]) {
-    var index = 0
-    while index + 1 < payload.count {
-        let end = min(index + 2 + Int(payload[index + 1]), payload.count)
-        let data = Array(payload[(index + 2)..<end])
-        switch payload[index] {
-        case 0x01: break
-        case 0x04: print("  content protection: \(hex(data))")
-        case 0x07: print("  codec: \(describeCodec(data))")
-        case 0x08: print("  delay reporting")
-        default: print(String(format: "  capability 0x%02X: %@", payload[index], hex(data)))
-        }
-        index = end
-    }
-}
-
-func listDevices() {
-    let devices = IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice] ?? []
-    if devices.isEmpty {
-        print("No paired devices found.")
-    }
-    for device in devices {
-        let connected = device.isConnected() ? "connected" : "not connected"
-        print("\(device.addressString ?? "?")  \(device.name ?? "(unnamed)")  [\(connected)]")
-    }
-}
+import ldac
 
 setvbuf(stdout, nil, _IONBF, 0)
 
 var arguments = Array(CommandLine.arguments.dropFirst())
-let disconnectFirst = arguments.contains("--disconnect-first")
-arguments.removeAll { $0 == "--disconnect-first" }
 
-guard let rawAddress = arguments.first else {
-    print("Usage: a2dp-probe <bluetooth-address> [--disconnect-first]\n\nPaired devices:")
+func takeFlag(_ name: String) -> Bool {
+    guard let index = arguments.firstIndex(of: name) else { return false }
+    arguments.remove(at: index)
+    return true
+}
+
+func takeOption(_ name: String) -> String? {
+    guard let index = arguments.firstIndex(of: name), index + 1 < arguments.count else { return nil }
+    let value = arguments[index + 1]
+    arguments.removeSubrange(index...(index + 1))
+    return value
+}
+
+let disconnectFirst = takeFlag("--disconnect-first")
+let playLdac = takeFlag("--play-ldac")
+let sampleRate = takeOption("--rate").flatMap(Int.init) ?? 48000
+let seconds = takeOption("--seconds").flatMap(Double.init) ?? 5
+let volume = takeOption("--volume").flatMap(Double.init) ?? 0.05
+let qualityName = takeOption("--quality") ?? "sq"
+let qualities: [String: Int32] = ["hq": Int32(LDACBT_EQMID_HQ), "sq": Int32(LDACBT_EQMID_SQ), "mq": Int32(LDACBT_EQMID_MQ)]
+
+guard let address = arguments.first else {
+    print("""
+    Usage: a2dp-probe <bluetooth-address> [--disconnect-first]
+           a2dp-probe <bluetooth-address> --disconnect-first --play-ldac
+                      [--quality hq|sq|mq] [--rate 44100|48000|88200|96000] [--seconds 5] [--volume 0.05]
+
+    Paired devices:
+    """)
     listDevices()
     exit(0)
 }
-let address = rawAddress.lowercased().replacingOccurrences(of: "-", with: ":")
-
-guard let manager = BTPMakeClassicManager(DispatchQueue(label: "a2dp-probe.bluetooth")) else {
-    fail("CBClassicManager is not available on this macOS version.", code: 1)
-}
-guard wait(upTo: 5, until: { manager.state == .poweredOn }) else {
-    fail("Bluetooth is not powered on or not permitted (state \(manager.state.rawValue)).", code: 1)
-}
-if !wait(upTo: 1, until: { BTPIsAuthorized(manager) }) {
-    BTPMarkAuthorized(manager)
+guard let quality = qualities[qualityName] else {
+    fail("Unknown quality \(qualityName). Use hq, sq or mq.", code: 1)
 }
 
-guard let peer = manager.retrievePeer(withAddress: address) else {
-    fail("No known device with address \(address).", code: 1)
-}
+let manager = makeManager()
+let peer = findPeer(manager, address: address)
 print("Device: \(peer)")
 
 var tookOver = false
@@ -170,49 +55,64 @@ if disconnectFirst, peer.state() == peerConnected {
     tookOver = true
 }
 
-var opened: CBL2CAPChannel?
-var openError: Error?
-var answered = false
-peer.connectL2CAPCallback = { channel, error in
-    DispatchQueue.main.async {
-        opened = channel
-        openError = error
-        answered = true
-    }
-}
 print("Opening AVDTP signalling channel (PSM 0x0019)…")
-peer.openL2CAPChannel(avdtpPSM)
-
-guard wait(upTo: 10, until: { answered }), let opened else {
-    let reason = openError.map { "\($0)" } ?? "no answer"
-    fail("Could not open the channel: \(reason). If macOS is using the device for audio, retry with --disconnect-first.", code: 2)
+guard let signallingChannel = openChannel(peer) else {
+    fail("Could not open the channel. If macOS is using the device for audio, retry with --disconnect-first.", code: 2)
 }
-print("Channel is open.\n")
-
-let signalling = SignallingChannel(channel: opened)
+let signalling = SignallingChannel(channel: signallingChannel)
 RunLoop.current.run(until: Date().addingTimeInterval(0.3))
 
-guard let discovery = signalling.request(discoverSignal, payload: []), discovery.accepted else {
+guard let endpoints = signalling.discoverEndpoints() else {
     fail("The device did not accept AVDTP_DISCOVER.", code: 3)
 }
-let endpoints = stride(from: 0, to: discovery.payload.count - 1, by: 2).map { index in
-    Endpoint(
-        seid: discovery.payload[index] >> 2,
-        inUse: discovery.payload[index] & 0x02 != 0,
-        isSink: discovery.payload[index + 1] & 0x08 != 0
-    )
-}
-
 for endpoint in endpoints {
     print("SEID \(endpoint.seid) (\(endpoint.isSink ? "sink" : "source"), \(endpoint.inUse ? "in use" : "idle"))")
-    var answer = signalling.request(getAllCapabilitiesSignal, payload: [endpoint.seid << 2])
-    if answer?.accepted != true {
-        answer = signalling.request(getCapabilitiesSignal, payload: [endpoint.seid << 2])
+    for capability in endpoint.capabilities {
+        switch capability.category {
+        case 0x01: break
+        case 0x04: print("  content protection: \(hex(capability.data))")
+        case 0x07: print("  codec: \(describeCodec(capability.data))")
+        case 0x08: print("  delay reporting")
+        default: print(String(format: "  capability 0x%02X: %@", capability.category, hex(capability.data)))
+        }
     }
-    if let answer, answer.accepted {
-        printCapabilities(answer.payload)
-    } else {
-        print("  no capabilities returned")
+}
+
+if playLdac {
+    guard let sink = endpoints.first(where: { $0.isSink && $0.vendorCodec == .ldac }), let info = sink.codecInfo, info.count >= 10 else {
+        fail("\nThe device has no LDAC endpoint.", code: 4)
+    }
+    let settings = LdacSettings(sampleRate: sampleRate, quality: quality, seconds: seconds, toneHz: 440, amplitude: volume)
+    guard info[8] & settings.frequencyBit != 0 else {
+        fail("\nThe device does not support LDAC at \(sampleRate) Hz.", code: 4)
+    }
+
+    let acceptor = sink.seid << 2
+    let localSeid: UInt8 = 1 << 2
+    let configuration: [UInt8] = [acceptor, localSeid, 0x01, 0x00, 0x07, 0x0A] + info.prefix(8) + [settings.frequencyBit, UInt8(LDACBT_CHANNEL_MODE_STEREO)]
+
+    print("\nConfiguring SEID \(sink.seid) for LDAC, \(sampleRate) Hz stereo, quality \(qualityName)…")
+    guard let configured = signalling.request(.setConfiguration, payload: configuration), configured.accepted else {
+        fail("SET_CONFIGURATION was rejected.", code: 5)
+    }
+    guard let openedStream = signalling.request(.open, payload: [acceptor]), openedStream.accepted else {
+        fail("OPEN was rejected.", code: 5)
+    }
+    print("Opening the media channel…")
+    let mediaManager = makeManager()
+    let mediaPeer = findPeer(mediaManager, address: address)
+    guard let media = openChannel(mediaPeer) else {
+        fail("Could not open the media channel.", code: 5)
+    }
+    guard let started = signalling.request(.start, payload: [acceptor]), started.accepted else {
+        fail("START was rejected.", code: 5)
+    }
+    print("Stream started. Playing a \(Int(settings.toneHz)) Hz tone for \(seconds) s…")
+    let clean = streamTone(over: media, signalling: signalling, settings: settings)
+    let closed = signalling.request(.close, payload: [acceptor])
+    print(closed?.accepted == true ? "Stream closed cleanly." : "CLOSE was not acknowledged.")
+    if !clean {
+        exit(6)
     }
 }
 

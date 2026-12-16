@@ -7,6 +7,14 @@ and lists the codecs the device advertises.
     swift build
     .build/debug/a2dp-probe                                # list paired devices
     .build/debug/a2dp-probe <address> --disconnect-first   # AVDTP discover + capabilities
+    .build/debug/a2dp-probe <address> --disconnect-first --play-ldac
+                                                           # 5 s quiet 440 Hz tone over LDAC
+
+`--play-ldac` options: `--quality hq|sq|mq` (990/660/330 kbit/s, default sq),
+`--rate 44100|48000|88200|96000`, `--seconds N`, `--volume 0..1` (default 0.05).
+
+Clone with `--recurse-submodules`: the LDAC encoder is Sony's open-source
+`libldac` from AOSP, in `Vendor/libldac`.
 
 `--disconnect-first` drops macOS's own audio connection to the device. Without
 it the device refuses a second signalling channel while macOS is using it for
@@ -30,7 +38,18 @@ instead uses the private classes underneath, declared in
 - The manager's client-side `tccApproved` flag is never set for a bare classic
   manager, so the probe sets it. `bluetoothd` still does its own permission check.
 
+- `connectL2CAPCallback` is `(CBL2CAPChannel *, NSInteger result)`, not an `NSError`.
+- `bluetoothd` allows one channel per PSM per session (a second open returns
+  0x70B). AVDTP needs two on PSM 0x19, signalling and media, so the media
+  channel is opened from a second `CBClassicManager`.
+
 These are private APIs and can change in any macOS update.
+
+## LDAC playback
+
+After discovery the probe sends SET_CONFIGURATION for the LDAC endpoint, OPEN,
+opens the media channel, sends START, then paces RTP packets (12-byte RTP
+header, one byte frame count, LDAC frames) in real time and finishes with CLOSE.
 
 Daemon-side detail for a failed open:
 

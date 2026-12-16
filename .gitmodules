@@ -1,0 +1,3 @@
+[submodule "Vendor/libldac"]
+	path = Vendor/libldac
+	url = https://android.googlesource.com/platform/external/libldac
