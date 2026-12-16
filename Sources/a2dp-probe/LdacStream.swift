@@ -4,6 +4,13 @@ import ldac
 
 var stopRequested = false
 
+struct StreamStats {
+    var packets = 0
+    var dropped = 0
+    var kbps = 0.0
+    var seconds = 0.0
+}
+
 protocol PcmSource {
     func next() -> [Int32]?
 }
@@ -60,16 +67,18 @@ final class ToneSource: PcmSource {
     }
 }
 
-func streamLdac(from source: PcmSource, over media: CBL2CAPChannel, signalling: SignallingChannel, settings: LdacSettings) -> Bool {
-    guard let encoder = ldacBT_get_handle() else { return false }
+func streamLdac(
+    from source: PcmSource, over media: CBL2CAPChannel, signalling: SignallingChannel, settings: LdacSettings,
+    log: (String) -> Void, onStats: (StreamStats) -> Void
+) throws -> StreamStats {
+    guard let encoder = ldacBT_get_handle() else { throw BridgeError(message: "Could not create the LDAC encoder.", code: 6) }
     defer { ldacBT_free_handle(encoder) }
 
     let status = ldacBT_init_handle_encode(
         encoder, 679, settings.quality, LDACBT_CHANNEL_MODE_STEREO, LDACBT_SMPL_FMT_S32, Int32(settings.sampleRate)
     )
     guard status == 0 else {
-        print("LDAC encoder init failed: \(ldacBT_get_error_code(encoder))")
-        return false
+        throw BridgeError(message: "LDAC encoder init failed: \(ldacBT_get_error_code(encoder))", code: 6)
     }
 
     var encoded = [UInt8](repeating: 0, count: 1024)
@@ -80,14 +89,15 @@ func streamLdac(from source: PcmSource, over media: CBL2CAPChannel, signalling: 
     var dropped = 0
     var chunks = 0
     let start = Date()
+    var windowStart = Date()
+    var windowBytes = 0
 
     while !stopRequested, var pcm = source.next() {
         var used: Int32 = 0
         var size: Int32 = 0
         var frames: Int32 = 0
         guard ldacBT_encode(encoder, &pcm, &used, &encoded, &size, &frames) == 0 else {
-            print("LDAC encode failed: \(ldacBT_get_error_code(encoder))")
-            return false
+            throw BridgeError(message: "LDAC encode failed: \(ldacBT_get_error_code(encoder))", code: 6)
         }
 
         if size > 0 {
@@ -106,6 +116,7 @@ func streamLdac(from source: PcmSource, over media: CBL2CAPChannel, signalling: 
             if media.outputStream.hasSpaceAvailable, media.outputStream.write(packet, maxLength: packet.count) == packet.count {
                 packets += 1
                 bytes += packet.count
+                windowBytes += packet.count
             } else {
                 dropped += 1
             }
@@ -115,16 +126,24 @@ func streamLdac(from source: PcmSource, over media: CBL2CAPChannel, signalling: 
 
         chunks += 1
         if chunks % 64 == 0 {
+            let window = Date().timeIntervalSince(windowStart)
+            if window >= 1 {
+                onStats(StreamStats(
+                    packets: packets, dropped: dropped, kbps: Double(windowBytes * 8) / window / 1000,
+                    seconds: Date().timeIntervalSince(start)
+                ))
+                windowStart = Date()
+                windowBytes = 0
+            }
             signalling.serviceIncoming()
             if media.outputStream.streamStatus == .error || media.outputStream.streamStatus == .closed {
-                print("Media channel closed by the device after \(packets) packets.")
-                return false
+                throw BridgeError(message: "The device closed the audio channel.", code: 6)
             }
         }
     }
 
     let elapsed = Date().timeIntervalSince(start)
-    let kbps = Double(bytes * 8) / elapsed / 1000
-    print(String(format: "Sent %d packets (%.0f kbit/s on the wire) in %.1f s, %d dropped locally.", packets, kbps, elapsed, dropped))
-    return dropped == 0
+    let total = StreamStats(packets: packets, dropped: dropped, kbps: Double(bytes * 8) / max(elapsed, 0.001) / 1000, seconds: elapsed)
+    log(String(format: "Sent %d packets (%.0f kbit/s on the wire) in %.1f s, %d dropped locally.", packets, total.kbps, elapsed, dropped))
+    return total
 }

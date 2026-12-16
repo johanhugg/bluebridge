@@ -6,28 +6,44 @@ import IOBluetooth
 let avdtpPSM: UInt16 = 0x0019
 let peerConnected = 2
 
-func listDevices() {
+struct PairedDevice: Identifiable, Hashable {
+    let address: String
+    let name: String
+    let connected: Bool
+    let isAudio: Bool
+
+    var id: String { address }
+}
+
+func pairedDevices() -> [PairedDevice] {
     let devices = IOBluetoothDevice.pairedDevices() as? [IOBluetoothDevice] ?? []
-    if devices.isEmpty {
-        print("No paired devices found.")
-    }
-    for device in devices {
-        let connected = device.isConnected() ? "connected" : "not connected"
-        print("\(device.addressString ?? "?")  \(device.name ?? "(unnamed)")  [\(connected)]")
+    return devices.compactMap { device in
+        guard let address = device.addressString else { return nil }
+        return PairedDevice(
+            address: address,
+            name: device.name ?? "(unnamed)",
+            connected: device.isConnected(),
+            isAudio: device.deviceClassMajor == kBluetoothDeviceClassMajorAudio
+        )
     }
 }
 
 func releaseSystemConnection(address: String) {
     let dashed = address.lowercased().replacingOccurrences(of: ":", with: "-")
-    IOBluetoothDevice(addressString: dashed)?.closeConnection()
+    let release = { _ = IOBluetoothDevice(addressString: dashed)?.closeConnection() }
+    if Thread.isMainThread {
+        release()
+    } else {
+        DispatchQueue.main.sync(execute: release)
+    }
 }
 
-func makeManager() -> CBClassicManager {
+func makeManager() throws -> CBClassicManager {
     guard let manager = BTPMakeClassicManager(DispatchQueue(label: "a2dp-probe.bluetooth")) else {
-        fail("CBClassicManager is not available on this macOS version.", code: 1)
+        throw BridgeError(message: "CBClassicManager is not available on this macOS version.", code: 1)
     }
     guard wait(upTo: 5, until: { manager.state == .poweredOn }) else {
-        fail("Bluetooth is not powered on or not permitted (state \(manager.state.rawValue)).", code: 1)
+        throw BridgeError(message: "Bluetooth is off or not permitted for this app.", code: 1)
     }
     if !wait(upTo: 1, until: { BTPIsAuthorized(manager) }) {
         BTPMarkAuthorized(manager)
@@ -35,26 +51,23 @@ func makeManager() -> CBClassicManager {
     return manager
 }
 
-func findPeer(_ manager: CBClassicManager, address rawAddress: String) -> CBClassicPeer {
+func findPeer(_ manager: CBClassicManager, address rawAddress: String) throws -> CBClassicPeer {
     let address = rawAddress.lowercased().replacingOccurrences(of: "-", with: ":")
     guard let peer = manager.retrievePeer(withAddress: address) else {
-        fail("No known device with address \(address).", code: 1)
+        throw BridgeError(message: "No known device with address \(address).", code: 1)
     }
     return peer
 }
 
 func openChannel(_ peer: CBClassicPeer) -> CBL2CAPChannel? {
-    var opened: CBL2CAPChannel?
-    var answered = false
+    let answer = Locked<(done: Bool, channel: CBL2CAPChannel?)>((false, nil))
     peer.connectL2CAPCallback = { channel, _ in
-        DispatchQueue.main.async {
-            opened = channel
-            answered = true
-        }
+        answer.set((true, channel))
     }
     peer.openL2CAPChannel(avdtpPSM)
-    _ = wait(upTo: 10, until: { answered })
-    opened?.inputStream.open()
-    opened?.outputStream.open()
-    return opened
+    _ = wait(upTo: 10, until: { answer.get().done })
+    let channel = answer.get().channel
+    channel?.inputStream.open()
+    channel?.outputStream.open()
+    return channel
 }

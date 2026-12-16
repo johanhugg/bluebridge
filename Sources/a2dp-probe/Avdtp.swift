@@ -153,7 +153,6 @@ final class SignallingChannel {
     private func rejectCommand(_ bytes: [UInt8]) {
         guard bytes.count >= 2 else { return }
         let signal = bytes[1] & 0x3F
-        print(String(format: "  (device sent AVDTP command 0x%02X, rejected)", signal))
         let reply: [UInt8] = [(bytes[0] & 0xF0) | 0x01, signal]
         _ = channel.outputStream.write(reply, maxLength: reply.count)
     }

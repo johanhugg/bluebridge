@@ -1,19 +1,40 @@
 import Foundation
 
-func hex(_ bytes: [UInt8]) -> String {
-    bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
+struct BridgeError: Error {
+    let message: String
+    let code: Int32
 }
 
-func fail(_ message: String, code: Int32) -> Never {
-    print(message)
-    exit(code)
+func hex(_ bytes: [UInt8]) -> String {
+    bytes.map { String(format: "%02X", $0) }.joined(separator: " ")
 }
 
 func wait(upTo seconds: TimeInterval, until condition: () -> Bool) -> Bool {
     let deadline = Date().addingTimeInterval(seconds)
     while !condition() {
         if Date() > deadline { return false }
-        RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+        Thread.sleep(forTimeInterval: 0.01)
     }
     return true
+}
+
+final class Locked<Value> {
+    private var value: Value
+    private let lock = NSLock()
+
+    init(_ value: Value) {
+        self.value = value
+    }
+
+    func get() -> Value {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    func set(_ newValue: Value) {
+        lock.lock()
+        value = newValue
+        lock.unlock()
+    }
 }

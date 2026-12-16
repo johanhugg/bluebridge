@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleIdentifier</key>
+    <string>local.ldac-bridge</string>
+    <key>CFBundleName</key>
+    <string>LDAC Bridge</string>
+    <key>CFBundleDisplayName</key>
+    <string>LDAC Bridge</string>
+    <key>CFBundleExecutable</key>
+    <string>LDAC Bridge</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.2</string>
+    <key>LSUIElement</key>
+    <true/>
+    <key>NSBluetoothAlwaysUsageDescription</key>
+    <string>LDAC Bridge connects to your Bluetooth headphones to send audio with the LDAC codec.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>LDAC Bridge reads the audio your Mac plays into the virtual output so it can send it to your headphones. It does not use the microphone.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>LDAC Bridge captures the audio your Mac plays so it can send it to your headphones.</string>
+</dict>
+</plist>

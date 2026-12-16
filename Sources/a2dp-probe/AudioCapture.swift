@@ -18,25 +18,34 @@ final class AudioCapture: PcmSource {
     private let seconds: Double?
     private var deadline: Date?
     private var started = false
+    private(set) var lastError = ""
 
     private init(gain: Float, seconds: Double?) {
         self.gain = gain
         self.seconds = seconds
     }
 
-    static func systemTap(gain: Float, seconds: Double?) -> AudioCapture? {
+    static func systemTap(gain: Float, seconds: Double?) throws -> AudioCapture {
         let capture = AudioCapture(gain: gain, seconds: seconds)
-        return capture.startTap() ? capture : nil
+        guard capture.startTap() else { throw BridgeError(message: capture.lastError, code: 4) }
+        return capture
     }
 
-    static func inputDevice(named name: String, rate: Int?, makeDefaultOutput: Bool, gain: Float, seconds: Double?) -> AudioCapture? {
+    static func inputDevice(named name: String, rate: Int?, makeDefaultOutput: Bool, gain: Float, seconds: Double?) throws -> AudioCapture {
         let capture = AudioCapture(gain: gain, seconds: seconds)
-        return capture.startDevice(named: name, rate: rate, makeDefaultOutput: makeDefaultOutput) ? capture : nil
+        guard capture.startDevice(named: name, rate: rate, makeDefaultOutput: makeDefaultOutput) else {
+            throw BridgeError(message: capture.lastError, code: 4)
+        }
+        return capture
+    }
+
+    static func deviceExists(named name: String) -> Bool {
+        device(named: name) != nil
     }
 
     private func startDevice(named name: String, rate: Int?, makeDefaultOutput: Bool) -> Bool {
         guard let device = AudioCapture.device(named: name) else {
-            print("No audio device with \"\(name)\" in its name.")
+            lastError = "No audio device with \"\(name)\" in its name."
             return false
         }
         deviceID = device
@@ -51,7 +60,7 @@ final class AudioCapture: PcmSource {
             var wanted = Float64(rate)
             let status = AudioObjectSetPropertyData(deviceID, &address, 0, nil, size, &wanted)
             if status != noErr {
-                print("Could not set \(name) to \(rate) Hz: \(status)")
+                lastError = "Could not set \(name) to \(rate) Hz: \(status)"
                 return false
             }
             Thread.sleep(forTimeInterval: 0.5)
@@ -68,7 +77,7 @@ final class AudioCapture: PcmSource {
 
     private func startTap() -> Bool {
         guard let outputUID = AudioCapture.defaultOutputUID() else {
-            print("No default output device.")
+            lastError = "No default output device."
             return false
         }
 
@@ -79,7 +88,7 @@ final class AudioCapture: PcmSource {
         var tap = AudioObjectID(kAudioObjectUnknown)
         var status = AudioHardwareCreateProcessTap(description, &tap)
         guard status == noErr else {
-            print("Could not create the system audio tap: \(status)")
+            lastError = "Could not create the system audio tap: \(status)"
             return false
         }
         tapID = tap
@@ -91,7 +100,7 @@ final class AudioCapture: PcmSource {
         )
         status = AudioObjectGetPropertyData(tapID, &formatAddress, 0, nil, &size, &format)
         guard status == noErr else {
-            print("Could not read the tap format: \(status)")
+            lastError = "Could not read the tap format: \(status)"
             stop()
             return false
         }
@@ -113,7 +122,7 @@ final class AudioCapture: PcmSource {
         var device = AudioObjectID(kAudioObjectUnknown)
         status = AudioHardwareCreateAggregateDevice(aggregate as CFDictionary, &device)
         guard status == noErr else {
-            print("Could not create the capture device: \(status)")
+            lastError = "Could not create the capture device: \(status)"
             stop()
             return false
         }
@@ -130,7 +139,7 @@ final class AudioCapture: PcmSource {
             status = AudioDeviceStart(deviceID, procID)
         }
         guard status == noErr else {
-            print("Could not start capturing: \(status)")
+            lastError = "Could not start capturing: \(status)"
             stop()
             return false
         }
@@ -164,6 +173,7 @@ final class AudioCapture: PcmSource {
         if !started {
             started = true
             samples.removeAll()
+            trimmed = 0
             deadline = seconds.map { Date().addingTimeInterval($0) }
         }
         if let deadline, Date() > deadline { return nil }
