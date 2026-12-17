@@ -114,10 +114,14 @@ func streamLdac(
     var level = settings.ceilingLevel
     var pressure = 0.0
     var pressureWindow = Date()
-    var lastStepDown = Date.distantPast
-    var lastStepUp = Date.distantPast
+    var arrivedAt = Date()
     var calmSince = Date()
-    var holdSeconds = 5.0
+    var penalty = [Double](repeating: 0, count: ldacLadderKbps.count)
+    var blockedUntil = [Date](repeating: .distantPast, count: ldacLadderKbps.count)
+    let calmBeforeStepUp = 15.0
+    if settings.adaptive, level == 0, ldacBT_alter_eqmid_priority(encoder, LDACBT_EQMID_INC_CONNECTION) == 0 {
+        level = 1
+    }
 
     while !stopRequested, var pcm = source.next() {
         var used: Int32 = 0
@@ -149,23 +153,28 @@ func streamLdac(
             pressure += waited
             if settings.adaptive {
                 let now = Date()
-                if now.timeIntervalSince(pressureWindow) >= 0.25 {
-                    if pressure > 0.03 {
-                        calmSince = now
-                        if level < floorLevel, now.timeIntervalSince(lastStepDown) >= 0.25,
-                           ldacBT_alter_eqmid_priority(encoder, LDACBT_EQMID_INC_CONNECTION) == 0 {
-                            level += 1
-                            lastStepDown = now
-                            if now.timeIntervalSince(lastStepUp) < 10 {
-                                holdSeconds = min(holdSeconds * 2, 60)
-                            }
+                let congested = waited > 0.015 || pressure > 0.03
+                if congested {
+                    calmSince = now
+                    if level < floorLevel, now.timeIntervalSince(arrivedAt) >= 0.25 {
+                        let shortLived = now.timeIntervalSince(arrivedAt) < 60
+                        penalty[level] = shortLived ? min(max(penalty[level] * 2, 120), 1800) : 60
+                        blockedUntil[level] = now.addingTimeInterval(penalty[level])
+                        for _ in 0..<(pressure > 0.1 ? 2 : 1) where level < floorLevel {
+                            if ldacBT_alter_eqmid_priority(encoder, LDACBT_EQMID_INC_CONNECTION) == 0 { level += 1 }
                         }
-                    } else if level > settings.ceilingLevel, now.timeIntervalSince(calmSince) >= holdSeconds,
-                              ldacBT_alter_eqmid_priority(encoder, LDACBT_EQMID_INC_QUALITY) == 0 {
-                        level -= 1
-                        lastStepUp = now
-                        calmSince = now
+                        arrivedAt = now
+                        pressure = 0
+                        pressureWindow = now
                     }
+                } else if level > settings.ceilingLevel, now.timeIntervalSince(calmSince) >= calmBeforeStepUp,
+                          now >= blockedUntil[level - 1],
+                          ldacBT_alter_eqmid_priority(encoder, LDACBT_EQMID_INC_QUALITY) == 0 {
+                    level -= 1
+                    arrivedAt = now
+                    calmSince = now
+                }
+                if now.timeIntervalSince(pressureWindow) >= 0.25 {
                     pressure = 0
                     pressureWindow = now
                 }

@@ -85,11 +85,14 @@ final class ChannelOpener {
         peer.connectL2CAPCallback = callback
         if current.channel == nil { peer.openL2CAPChannel(psm) }
         let started = Date()
+        var lastConnected = Date()
         while Date().timeIntervalSince(started) < timeout, !stopRequested {
             let now = state.get()
             if now.channel != nil { break }
             if now.results.contains(where: { $0 != channelAlreadyPending }) { break }
             if peer.connectL2CAPCallback == nil { peer.connectL2CAPCallback = callback }
+            if peer.state() == peerConnected { lastConnected = Date() }
+            if Date().timeIntervalSince(lastConnected) > 2 { break }
             Thread.sleep(forTimeInterval: 0.05)
         }
         let channel = state.get().channel
