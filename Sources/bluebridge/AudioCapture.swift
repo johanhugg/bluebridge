@@ -110,7 +110,7 @@ final class AudioCapture: PcmSource {
         sampleRate = Int(format.mSampleRate)
 
         let aggregate: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "a2dp-probe",
+            kAudioAggregateDeviceNameKey: "bluebridge",
             kAudioAggregateDeviceUIDKey: UUID().uuidString,
             kAudioAggregateDeviceMainSubDeviceKey: outputUID,
             kAudioAggregateDeviceIsPrivateKey: true,
@@ -135,7 +135,7 @@ final class AudioCapture: PcmSource {
     }
 
     private func startIO() -> Bool {
-        var status = AudioDeviceCreateIOProcIDWithBlock(&procID, deviceID, DispatchQueue(label: "a2dp-probe.capture", qos: .userInteractive)) { [weak self] _, input, _, _, _ in
+        var status = AudioDeviceCreateIOProcIDWithBlock(&procID, deviceID, DispatchQueue(label: "bluebridge.capture", qos: .userInteractive)) { [weak self] _, input, _, _, _ in
             self?.receive(input)
         }
         if status == noErr {

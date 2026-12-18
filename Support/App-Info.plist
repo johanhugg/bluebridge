@@ -3,13 +3,13 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key>
-    <string>local.ldac-bridge</string>
+    <string>local.bluebridge</string>
     <key>CFBundleName</key>
-    <string>LDAC Bridge</string>
+    <string>BlueBridge</string>
     <key>CFBundleDisplayName</key>
-    <string>LDAC Bridge</string>
+    <string>BlueBridge</string>
     <key>CFBundleExecutable</key>
-    <string>LDAC Bridge</string>
+    <string>BlueBridge</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
@@ -21,10 +21,10 @@
     <key>LSUIElement</key>
     <true/>
     <key>NSBluetoothAlwaysUsageDescription</key>
-    <string>LDAC Bridge connects to your Bluetooth headphones to send audio with the LDAC codec.</string>
+    <string>BlueBridge connects to your Bluetooth headphones to send audio with a better codec than macOS offers.</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>LDAC Bridge reads the audio your Mac plays into the virtual output so it can send it to your headphones. It does not use the microphone.</string>
+    <string>BlueBridge reads the audio your Mac plays into the virtual output so it can send it to your headphones. It does not use the microphone.</string>
     <key>NSAudioCaptureUsageDescription</key>
-    <string>LDAC Bridge captures the audio your Mac plays so it can send it to your headphones.</string>
+    <string>BlueBridge captures the audio your Mac plays so it can send it to your headphones.</string>
 </dict>
 </plist>

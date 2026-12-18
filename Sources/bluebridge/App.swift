@@ -167,7 +167,7 @@ struct BridgeView: View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Image(systemName: "headphones")
-                Text("LDAC Bridge").font(.headline)
+                Text("BlueBridge").font(.headline)
                 Spacer()
                 Circle().fill(model.running ? Color.green : Color.secondary.opacity(0.4)).frame(width: 8, height: 8)
             }
@@ -268,7 +268,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        item.button?.image = NSImage(systemSymbolName: "headphones", accessibilityDescription: "LDAC Bridge")
+        item.button?.image = NSImage(systemSymbolName: "headphones", accessibilityDescription: "BlueBridge")
         item.button?.action = #selector(toggle)
         item.button?.target = self
         statusItem = item
@@ -277,7 +277,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.contentViewController = NSHostingController(rootView: BridgeView(model: model))
         model.onRunningChanged = { [weak self] running in
             let symbol = running ? "headphones.circle.fill" : "headphones"
-            self?.statusItem?.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "LDAC Bridge")
+            self?.statusItem?.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "BlueBridge")
         }
         model.refresh()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.toggle() }

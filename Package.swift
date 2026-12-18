@@ -2,7 +2,7 @@
 import PackageDescription
 
 let package = Package(
-    name: "bluetooth-codec-probe",
+    name: "bluebridge",
     platforms: [.macOS("14.2")],
     targets: [
         .target(
@@ -18,9 +18,9 @@ let package = Package(
             cSettings: [.unsafeFlags(["-w"])]
         ),
         .executableTarget(
-            name: "a2dp-probe",
+            name: "bluebridge",
             dependencies: ["BluetoothPrivate", "ldac"],
-            path: "Sources/a2dp-probe",
+            path: "Sources/bluebridge",
             linkerSettings: [
                 .linkedFramework("IOBluetooth"),
                 .unsafeFlags([

@@ -39,7 +39,7 @@ func releaseSystemConnection(address: String) {
 }
 
 func makeManager() throws -> CBClassicManager {
-    guard let manager = BTPMakeClassicManager(DispatchQueue(label: "a2dp-probe.bluetooth")) else {
+    guard let manager = BTPMakeClassicManager(DispatchQueue(label: "bluebridge.bluetooth")) else {
         throw BridgeError(message: "CBClassicManager is not available on this macOS version.", code: 1)
     }
     guard wait(upTo: 5, until: { manager.state == .poweredOn }) else {
@@ -65,7 +65,7 @@ final class ChannelOpener {
     private let peer: CBClassicPeer
     private let psm: UInt16
     private let state = Locked<(results: [Int], channel: CBL2CAPChannel?)>(([], nil))
-    private let trace = ProcessInfo.processInfo.environment["LDAC_TRACE"] != nil
+    private let trace = ProcessInfo.processInfo.environment["BLUEBRIDGE_TRACE"] != nil
     private lazy var callback: (CBL2CAPChannel?, Int) -> Void = { [state] channel, result in
         var current = state.get()
         current.results.append(result)

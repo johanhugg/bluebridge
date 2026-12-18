@@ -186,7 +186,7 @@ final class BridgeEngine {
             source = ToneSource(sampleRate: settings.sampleRate, seconds: tone.seconds, amplitude: tone.amplitude)
         }
         onPhase(.streaming(sampleRate: settings.sampleRate))
-        let keepAlive = ProcessInfo.processInfo.environment["LDAC_NO_KEEPALIVE"] == nil ? LinkKeepAlive(address: options.address) : nil
+        let keepAlive = ProcessInfo.processInfo.environment["BLUEBRIDGE_NO_KEEPALIVE"] == nil ? LinkKeepAlive(address: options.address) : nil
         defer { keepAlive?.stop() }
         let activity = ProcessInfo.processInfo.beginActivity(
             options: [.userInitiated, .latencyCritical, .idleSystemSleepDisabled], reason: "Streaming audio to Bluetooth headphones"

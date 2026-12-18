@@ -35,14 +35,14 @@ let fixedBitrate = takeFlag("--no-adapt")
 
 guard let address = arguments.first else {
     print("""
-    Usage: a2dp-probe <bluetooth-address> [--disconnect-first]
-           a2dp-probe <bluetooth-address> --play-ldac
+    Usage: bluebridge <bluetooth-address> [--disconnect-first]
+           bluebridge <bluetooth-address> --play-ldac
                       [--quality hq|sq|mq] [--rate 44100|48000|88200|96000] [--seconds 5] [--volume 0.05]
-           a2dp-probe <bluetooth-address> --stream
+           bluebridge <bluetooth-address> --stream
                       [--quality hq|sq|mq] [--seconds N] [--volume 0.3]
-           a2dp-probe <bluetooth-address> --from-device BlackHole [--set-default]
+           bluebridge <bluetooth-address> --from-device BlackHole [--set-default]
                       [--quality hq|sq|mq] [--rate 44100|48000|88200|96000] [--seconds N] [--volume 1]
-           a2dp-probe --gui
+           bluebridge --gui
 
     Paired devices:
     """)
