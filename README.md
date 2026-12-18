@@ -112,6 +112,56 @@ leave headphones unresponsive until they are power-cycled. A fully disconnected
 device is first connected with `connectPeer:options:`, which brings up macOS
 audio too, and is then taken over the same way.
 
+## Skips and dropouts
+
+Sitting close to the Mac does not rule out skips. They are usually a shortage
+of airtime, not of signal: the Mac's one 2.4 GHz radio is shared between the
+audio stream, Bluetooth LE and Wi-Fi scanning, and LDAC at 990 kbit/s needs
+almost every transmit slot to succeed first time. When something else borrows
+the radio, packets queue up and the headphones run out of audio.
+
+What you may notice:
+
+- **A short hitch when LDAC changes bitrate.** The hitch is the stall that
+  made BlueBridge step down, not the change itself.
+- **A burst of skips lasting a few seconds**, on any codec.
+
+The "skips" figure in the app counts only audio BlueBridge had to discard.
+Packets that arrived late are not counted, so a hitch can be audible while the
+figure stays at 0.
+
+Things that have caused stalls during development:
+
+| Cause | How to recognise it | Remedy |
+|---|---|---|
+| Wi-Fi scanning | Bursts of skips, often repeating every 15 to 30 s | Close the Wi-Fi menu and System Settings → Wi-Fi; quit apps that keep asking for your location |
+| Continuity (Handoff, iPhone nearby) | Isolated hitches at 990 kbit/s | Turn off Handoff in System Settings → General → AirDrop & Handoff, or Bluetooth on the phone, to test |
+| 990 kbit/s is more than the link can hold | LDAC keeps climbing to 990 and falling back | Set LDAC quality to "Standard (up to 660 kbit/s)" or "Most stable (330 kbit/s)" |
+| Other 2.4 GHz noise | Skips that depend on where you sit | Move USB 3 hubs and drives away from the Mac; put the Mac's Wi-Fi on 5 GHz |
+
+aptX and aptX HD have a fixed bitrate and cannot step down, so a stall always
+costs audio. LDAC can step down as far as 330 kbit/s, below aptX's 384.
+
+To see what happened, read `~/Library/Logs/BlueBridge.log` (the command-line
+tool prints the same lines with `--debug`). There is one line per second:
+
+    t=238s  187 kbit/s target=384 drop=205 blocked=1145ms gap= 61ms enc= 0.1ms backlog=159ms cbgap= 11ms trimmed=64
+
+- `blocked`: time spent waiting for the radio to accept packets. Near 0 is
+  healthy. Tens of milliseconds can be audible; a second or more means the
+  link stalled.
+- `target`: the bitrate the encoder is set to. A change here is LDAC stepping
+  up or down.
+- `drop` and `trimmed`: packets and buffered audio discarded so far. Their sum
+  is the app's "skips" figure.
+- `enc` and `cbgap`: encoding time and the longest gap between capture
+  callbacks. If these stay low (about 0.1 ms and 11 ms) the Mac is keeping up
+  and the problem is on the radio.
+
+To check whether Wi-Fi scans line up with the stalls:
+
+    log show --last 5m --predicate 'process == "airportd" AND eventMessage CONTAINS[c] "scan"'
+
 ## Not done
 
 - A virtual output with its own name (it shows up as "BlackHole 2ch").
