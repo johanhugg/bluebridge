@@ -160,6 +160,9 @@ func streamAudio(
                 maxEncode = 0
             }
             signalling.serviceIncoming()
+            if signalling.endedByDevice {
+                throw BridgeError(message: "The headphones ended the stream.", code: 6)
+            }
             if media.outputStream.streamStatus == .error || media.outputStream.streamStatus == .closed {
                 throw BridgeError(message: "The device closed the audio channel.", code: 6)
             }

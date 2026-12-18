@@ -65,6 +65,7 @@ final class BridgeEngine {
             }
             let channel = try openSignalling(manager: manager, peer: peer, opener: opener, options: options, tookOver: &tookOver)
             let signalling = SignallingChannel(channel: channel)
+            signalling.onIncoming = { [log] bytes in log("Device sent: \(hex(bytes))") }
             Thread.sleep(forTimeInterval: 0.3)
             onPhase(.discovering)
             if let endpoints = signalling.discoverEndpoints() {

@@ -90,6 +90,8 @@ func parseCapabilities(_ payload: [UInt8]) -> [Capability] {
 final class SignallingChannel {
     private let channel: CBL2CAPChannel
     private var label: UInt8 = 0
+    var onIncoming: ([UInt8]) -> Void = { _ in }
+    private(set) var endedByDevice = false
 
     init(channel: CBL2CAPChannel) {
         self.channel = channel
@@ -123,6 +125,8 @@ final class SignallingChannel {
         while channel.inputStream.hasBytesAvailable, let bytes = readPacket(timeout: 0) {
             if bytes[0] & 0x03 == 0 {
                 rejectCommand(bytes)
+            } else {
+                onIncoming(bytes)
             }
         }
     }
@@ -149,9 +153,16 @@ final class SignallingChannel {
     }
 
     private func rejectCommand(_ bytes: [UInt8]) {
+        onIncoming(bytes)
         guard bytes.count >= 2 else { return }
         let signal = bytes[1] & 0x3F
-        let reply: [UInt8] = [(bytes[0] & 0xF0) | 0x01, signal]
+        let abort: UInt8 = 0x0A
+        let delayReport: UInt8 = 0x0D
+        let accepted = [Signal.close.rawValue, abort, delayReport].contains(signal)
+        if accepted, signal != delayReport {
+            endedByDevice = true
+        }
+        let reply: [UInt8] = [(bytes[0] & 0xF0) | (accepted ? 0x02 : 0x01), signal]
         _ = channel.outputStream.write(reply, maxLength: reply.count)
     }
 
