@@ -81,11 +81,12 @@ final class BridgeEngine {
             onPhase(.finished)
             return
         }
+        defer {
+            releaseSystemConnection(address: options.address)
+            log("Disconnected the device from this Mac.")
+        }
         try stream(options: options, endpoints: endpoints, signalling: signalling, manager: manager)
         onPhase(.finished)
-        if tookOver {
-            log("\nmacOS audio to this device is now off. Reconnect it from the Bluetooth menu to get it back.")
-        }
     }
 
     private func openSignalling(
