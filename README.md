@@ -123,3 +123,11 @@ audio too, and is then taken over the same way.
 Daemon-side detail for a failed open:
 
     log show --last 1m --predicate 'process == "bluetoothd" AND eventMessage CONTAINS "l2cap"'
+
+## License
+
+BlueBridge is free software, licensed under the GNU General Public License,
+version 3 or (at your option) any later version. See [LICENSE](LICENSE).
+
+The vendored codecs keep their own licenses: `Vendor/libldac` is Apache-2.0 and
+`Vendor/libopenaptx` is LGPL-2.1-or-later.
