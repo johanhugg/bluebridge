@@ -22,7 +22,7 @@ if Bundle.main.bundleURL.pathExtension == "app" || takeFlag("--gui") {
 }
 
 let disconnectFirst = takeFlag("--disconnect-first")
-let playTone = takeFlag("--play-ldac")
+let playTone = takeFlag("--play-tone")
 let streamSystem = takeFlag("--stream")
 let captureDevice = takeOption("--from-device")
 let makeDefaultOutput = takeFlag("--set-default")
@@ -30,19 +30,23 @@ let requestedRate = takeOption("--rate").flatMap(Int.init)
 let requestedSeconds = takeOption("--seconds").flatMap(Double.init)
 let requestedVolume = takeOption("--volume").flatMap(Double.init)
 let qualityName = takeOption("--quality") ?? "sq"
+let codecName = takeOption("--codec")
 let debug = takeFlag("--debug")
 let fixedBitrate = takeFlag("--no-adapt")
 
 guard let address = arguments.first else {
     print("""
     Usage: bluebridge <bluetooth-address> [--disconnect-first]
-           bluebridge <bluetooth-address> --play-ldac
+           bluebridge <bluetooth-address> --play-tone
                       [--quality hq|sq|mq] [--rate 44100|48000|88200|96000] [--seconds 5] [--volume 0.05]
            bluebridge <bluetooth-address> --stream
                       [--quality hq|sq|mq] [--seconds N] [--volume 0.3]
            bluebridge <bluetooth-address> --from-device BlackHole [--set-default]
                       [--quality hq|sq|mq] [--rate 44100|48000|88200|96000] [--seconds N] [--volume 1]
            bluebridge --gui
+
+    Streaming modes also take --codec ldac|aptx-hd|aptx (default: the best one the device offers).
+    --quality applies to LDAC.
 
     Paired devices:
     """)
@@ -55,8 +59,17 @@ guard let quality = BridgeQuality(rawValue: qualityName) else {
     print("Unknown quality \(qualityName). Use hq, sq or mq.")
     exit(1)
 }
+var codec: CodecKind?
+if let codecName {
+    guard let kind = CodecKind(rawValue: codecName) else {
+        print("Unknown codec \(codecName). Use \(CodecKind.allCases.map(\.rawValue).joined(separator: ", ")).")
+        exit(1)
+    }
+    codec = kind
+}
 
 var options = BridgeOptions(address: address, quality: quality, seconds: requestedSeconds, disconnectFirst: disconnectFirst)
+options.codec = codec
 options.adaptive = !fixedBitrate
 if let captureDevice {
     options.source = .device(name: captureDevice, rate: requestedRate, makeDefaultOutput: makeDefaultOutput, gain: Float(requestedVolume ?? 1))
@@ -87,7 +100,7 @@ if debug {
         let capture = capture?.takeDiagnostics()
         print(String(
             format: "t=%3.0fs %4.0f kbit/s target=%d drop=%d blocked=%3.0fms gap=%3.0fms enc=%4.1fms backlog=%3.0fms cbgap=%3.0fms",
-            stats.seconds, stats.kbps, ldacLadderKbps[stats.level], stats.dropped, stats.blockedMs, stats.maxGapMs, stats.maxEncodeMs,
+            stats.seconds, stats.kbps, stats.targetKbps, stats.dropped, stats.blockedMs, stats.maxGapMs, stats.maxEncodeMs,
             capture?.backlogMs ?? 0, capture?.callbackGapMs ?? 0
         ))
     }

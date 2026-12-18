@@ -1,7 +1,6 @@
 import AudioToolbox
 import CoreAudio
 import Foundation
-import ldac
 
 final class AudioCapture: PcmSource {
     private(set) var sampleRate = 0
@@ -179,7 +178,7 @@ final class AudioCapture: PcmSource {
     }
 
     func next() -> [Int32]? {
-        let needed = Int(LDACBT_ENC_LSU) * 2
+        let needed = pcmChunkFrames * 2
         condition.lock()
         defer { condition.unlock() }
         if !started {

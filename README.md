@@ -1,29 +1,30 @@
-# bluetooth-codec-probe
+# BlueBridge
 
-Sends Mac audio to Bluetooth headphones with the LDAC codec, which macOS does
-not offer itself. Runs entirely in user space on the built-in radio: SIP stays
+Sends Mac audio to Bluetooth headphones with codecs macOS does not offer
+itself: LDAC, aptX HD and aptX. It works with any paired headphones that
+support one of them and picks the best one the device offers. Runs entirely in user space on the built-in radio: SIP stays
 on and there is no kernel extension.
 
 Two front ends share one engine:
 
-- **LDAC Bridge**, a menu-bar app that guides setup and manages the connection.
-- **a2dp-probe**, a command-line tool for probing codecs and testing.
+- **BlueBridge**, a menu-bar app that guides setup and manages the connection.
+- **bluebridge**, a command-line tool for probing codecs and testing.
 
-Clone with `--recurse-submodules`: the encoder is Sony's open-source `libldac`
-from AOSP, in `Vendor/libldac`.
+Clone with `--recurse-submodules`: the encoders are Sony's open-source `libldac`
+from AOSP (`Vendor/libldac`) and `libopenaptx` 0.2.0, LGPL 2.1 (`Vendor/libopenaptx`).
 
-## LDAC Bridge (menu-bar app)
+## BlueBridge (menu-bar app)
 
     brew install blackhole-2ch     # once, then restart the Mac
     ./scripts/build-app.sh
-    open "build/LDAC Bridge.app"
+    open build/BlueBridge.app
 
 Click the headphones icon in the menu bar. The popover shows a setup checklist
 (virtual output installed, Bluetooth access, audio capture access), then a
-headphones picker, quality, sample rate and a Connect button.
+headphones picker, codec, LDAC quality, sample rate and a Connect button.
 
 While connected, anything the Mac plays to the "BlackHole 2ch" output goes to
-the headphones over LDAC. By default the app makes BlackHole the Mac's output
+the headphones. By default the app makes BlackHole the Mac's output
 on connect and restores the previous output on disconnect. The Mac's volume
 keys work, because they control BlackHole's level.
 
@@ -31,16 +32,17 @@ macOS labels the capture permission "Microphone"; the app only reads the
 virtual output. The app is ad-hoc signed, so macOS asks for the permissions
 again after every rebuild.
 
-## a2dp-probe (command line)
+## bluebridge (command line)
 
     swift build
-    .build/debug/a2dp-probe                                    # list paired devices
-    .build/debug/a2dp-probe <address>                          # list the device's codecs
-    .build/debug/a2dp-probe <address> --play-ldac              # 5 s quiet 440 Hz tone
-    .build/debug/a2dp-probe <address> --from-device BlackHole  # stream what plays to BlackHole
-    .build/debug/a2dp-probe <address> --stream                 # stream all system audio (process tap)
+    .build/debug/bluebridge                                    # list paired devices
+    .build/debug/bluebridge <address>                          # list the device's codecs
+    .build/debug/bluebridge <address> --play-tone              # 5 s quiet 440 Hz tone
+    .build/debug/bluebridge <address> --from-device BlackHole  # stream what plays to BlackHole
+    .build/debug/bluebridge <address> --stream                 # stream all system audio (process tap)
 
-Options: `--quality hq|sq|mq` (990/660/330 kbit/s), `--rate 44100|48000|88200|96000`,
+Options: `--codec ldac|aptx-hd|aptx` (default: the best one offered),
+`--quality hq|sq|mq` (LDAC ceiling, 990/660/330 kbit/s), `--rate 44100|48000|88200|96000`,
 `--seconds N`, `--volume 0..1`, `--set-default` (make the capture device the
 Mac's output while streaming), `--disconnect-first` (skip the first attempt and
 take the device from macOS straight away).
@@ -74,14 +76,28 @@ instead uses the private classes underneath, declared in
 
 These are private APIs and can change in any macOS update.
 
-## LDAC playback
+## Playback
 
-After discovery the probe sends SET_CONFIGURATION for the LDAC endpoint, OPEN,
-opens the media channel, sends START, then paces RTP packets (12-byte RTP
-header, one byte frame count, LDAC frames) in real time and finishes with CLOSE.
+After discovery the tool picks a codec (`Codec.swift`), sends SET_CONFIGURATION
+for that endpoint, OPEN, opens the media channel, sends START, then sends
+packets in real time and finishes with CLOSE.
+
+| Codec | Sample rates | Bitrate | Packet |
+|---|---|---|---|
+| LDAC | 44.1, 48, 88.2, 96 kHz | 330 to 990 kbit/s, adaptive | RTP header, frame count byte, LDAC frames |
+| aptX HD | 44.1, 48 kHz | 576 kbit/s at 48 kHz, fixed | RTP header, aptX HD codewords |
+| aptX | 44.1, 48 kHz | 384 kbit/s at 48 kHz, fixed | aptX codewords, no header |
+
+Each codec is an `AudioEncoder`; adding one means a `CodecKind` case, its
+configuration bytes and an encoder class.
+
+LDAC starts at 660 kbit/s and moves up after 15 calm seconds. When the link
+stalls it steps down and stays off the failed bitrate for 1 to 30 minutes,
+longer each time it fails again. While streaming, a small SDP connection every
+5 s keeps the link out of sniff mode, which otherwise causes dropouts.
 
 In `--stream` mode the capture clock paces the stream: a packet goes out as
-soon as the tap has delivered enough audio for it. The LDAC sample rate follows
+soon as the tap has delivered enough audio for it. The stream sample rate follows
 the tap's rate, which is the rate of the Mac's default output device.
 The tap delivers nothing while no app is playing, so the stream simply pauses
 then. Buffered capture audio is capped at 150 ms to keep latency bounded.
@@ -90,15 +106,18 @@ then. Buffered capture audio is capped at 150 ms to keep latency bounded.
 
 `cancelPeerConnection:` only releases connections the calling session made, so
 it cannot drop macOS's own A2DP connection. `IOBluetoothDevice.closeConnection()`
-does; the AVDTP channel is then opened while the link is still up, with retries.
-A fully disconnected device is first connected with `connectPeer:options:`,
-which brings up macOS audio too, and is then taken over the same way.
+does. The order matters: connect, release macOS audio, wait a second, then open
+the AVDTP channel. Opening it while macOS's own AVDTP session is still up can
+leave headphones unresponsive until they are power-cycled. A fully disconnected
+device is first connected with `connectPeer:options:`, which brings up macOS
+audio too, and is then taken over the same way.
 
 ## Not done
 
 - A virtual output with its own name (it shows up as "BlackHole 2ch").
 - AVRCP: the headphones' play/pause and volume gestures are not handled.
-- Reconnecting automatically, and adaptive bitrate when the link gets weak.
+- Reconnecting automatically.
+- SBC and AAC, which macOS already provides.
 - Nothing stops macOS from reconnecting its own audio to the device mid-stream.
 
 Daemon-side detail for a failed open:

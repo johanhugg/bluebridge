@@ -17,9 +17,16 @@ let package = Package(
             publicHeadersPath: "inc",
             cSettings: [.unsafeFlags(["-w"])]
         ),
+        .target(
+            name: "openaptx",
+            path: "Vendor/libopenaptx",
+            sources: ["openaptx.c"],
+            publicHeadersPath: ".",
+            cSettings: [.unsafeFlags(["-w"])]
+        ),
         .executableTarget(
             name: "bluebridge",
-            dependencies: ["BluetoothPrivate", "ldac"],
+            dependencies: ["BluetoothPrivate", "ldac", "openaptx"],
             path: "Sources/bluebridge",
             linkerSettings: [
                 .linkedFramework("IOBluetooth"),

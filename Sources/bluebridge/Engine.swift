@@ -1,7 +1,6 @@
 import BluetoothPrivate
 import CoreBluetooth
 import Foundation
-import ldac
 
 enum BridgeSource {
     case none
@@ -15,14 +14,6 @@ enum BridgeQuality: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var eqmid: Int32 {
-        switch self {
-        case .hq: return Int32(LDACBT_EQMID_HQ)
-        case .sq: return Int32(LDACBT_EQMID_SQ)
-        case .mq: return Int32(LDACBT_EQMID_MQ)
-        }
-    }
-
     var label: String {
         switch self {
         case .hq: return "Best (up to 990 kbit/s)"
@@ -35,6 +26,7 @@ enum BridgeQuality: String, CaseIterable, Identifiable {
 struct BridgeOptions {
     var address: String
     var source: BridgeSource = .none
+    var codec: CodecKind?
     var quality: BridgeQuality = .sq
     var seconds: Double?
     var disconnectFirst = false
@@ -46,7 +38,7 @@ enum BridgePhase: Equatable {
     case takingOver
     case discovering
     case configuring
-    case streaming(sampleRate: Int)
+    case streaming(codec: String, sampleRate: Int)
     case finished
 }
 
@@ -126,10 +118,6 @@ final class BridgeEngine {
     }
 
     private func stream(options: BridgeOptions, endpoints: [Endpoint], signalling: SignallingChannel, manager: CBClassicManager) throws {
-        guard let sink = endpoints.first(where: { $0.isSink && $0.vendorCodec == .ldac }), let info = sink.codecInfo, info.count >= 10 else {
-            throw BridgeError(message: "This device does not support LDAC.", code: 4)
-        }
-
         var capture: AudioCapture?
         var toneSettings: (rate: Int, seconds: Double, amplitude: Double)?
         switch options.source {
@@ -146,22 +134,21 @@ final class BridgeEngine {
         }
         defer { capture?.stop() }
 
-        let settings = LdacSettings(
-            sampleRate: capture?.sampleRate ?? toneSettings?.rate ?? 48000, quality: options.quality.eqmid, adaptive: options.adaptive
+        let plan = try planStream(
+            endpoints: endpoints, preferred: options.codec, sampleRate: capture?.sampleRate ?? toneSettings?.rate ?? 48000
         )
-        guard let frequencyBit = settings.frequencyBit, info[8] & frequencyBit != 0 else {
-            throw BridgeError(message: "The device does not support LDAC at \(settings.sampleRate) Hz.", code: 4)
-        }
+        let encoder = try plan.makeEncoder(quality: options.quality, adaptive: options.adaptive)
+        let sink = plan.sink
+        let name = plan.kind.name
 
         let acceptor = sink.seid << 2
         let localSeid: UInt8 = 1 << 2
-        let configuration: [UInt8] = [acceptor, localSeid, 0x01, 0x00, 0x07, 0x0A] + info.prefix(8)
-            + [frequencyBit, UInt8(LDACBT_CHANNEL_MODE_STEREO)]
+        let configuration: [UInt8] = [acceptor, localSeid, 0x01, 0x00, 0x07, UInt8(plan.configuration.count)] + plan.configuration
 
         onPhase(.configuring)
-        log("\nConfiguring SEID \(sink.seid) for LDAC, \(settings.sampleRate) Hz stereo, quality \(options.quality.rawValue)…")
+        log("\nConfiguring SEID \(sink.seid) for \(name), \(plan.sampleRate) Hz stereo, \(encoder.ladderKbps[encoder.ceilingLevel]) kbit/s…")
         guard let configured = signalling.request(.setConfiguration, payload: configuration), configured.accepted else {
-            throw BridgeError(message: "The device rejected the LDAC configuration.", code: 5)
+            throw BridgeError(message: "The device rejected the \(name) configuration.", code: 5)
         }
         guard let opened = signalling.request(.open, payload: [acceptor]), opened.accepted else {
             throw BridgeError(message: "The device rejected opening the stream.", code: 5)
@@ -183,9 +170,9 @@ final class BridgeEngine {
         } else {
             let tone = toneSettings ?? (48000, 5, 0.05)
             log("Stream started. Playing a 440 Hz tone for \(tone.seconds) s…")
-            source = ToneSource(sampleRate: settings.sampleRate, seconds: tone.seconds, amplitude: tone.amplitude)
+            source = ToneSource(sampleRate: plan.sampleRate, seconds: tone.seconds, amplitude: tone.amplitude)
         }
-        onPhase(.streaming(sampleRate: settings.sampleRate))
+        onPhase(.streaming(codec: name, sampleRate: plan.sampleRate))
         let keepAlive = ProcessInfo.processInfo.environment["BLUEBRIDGE_NO_KEEPALIVE"] == nil ? LinkKeepAlive(address: options.address) : nil
         defer { keepAlive?.stop() }
         let activity = ProcessInfo.processInfo.beginActivity(
@@ -197,7 +184,9 @@ final class BridgeEngine {
         var failure: Error?
         var total = StreamStats()
         do {
-            total = try streamLdac(from: source, over: media, signalling: signalling, settings: settings, log: log) { [weak self] stats in
+            total = try streamAudio(
+                from: source, over: media, signalling: signalling, encoder: encoder, adaptive: options.adaptive, log: log
+            ) { [weak self] stats in
                 self?.onStats(stats, capture)
             }
         } catch {

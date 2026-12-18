@@ -13,6 +13,9 @@ final class BridgeModel: ObservableObject {
     @Published var quality: BridgeQuality = BridgeQuality(rawValue: UserDefaults.standard.string(forKey: "quality") ?? "") ?? .hq {
         didSet { UserDefaults.standard.set(quality.rawValue, forKey: "quality") }
     }
+    @Published var codec: String = UserDefaults.standard.string(forKey: "codec") ?? "" {
+        didSet { UserDefaults.standard.set(codec, forKey: "codec") }
+    }
     @Published var sampleRate: Int = UserDefaults.standard.object(forKey: "rate") as? Int ?? 48000 {
         didSet { UserDefaults.standard.set(sampleRate, forKey: "rate") }
     }
@@ -74,7 +77,7 @@ final class BridgeModel: ObservableObject {
         status = "Connecting…"
         onRunningChanged(true)
 
-        var options = BridgeOptions(address: selectedAddress, quality: quality)
+        var options = BridgeOptions(address: selectedAddress, codec: CodecKind(rawValue: codec), quality: quality)
         options.source = .device(name: virtualDeviceName, rate: sampleRate, makeDefaultOutput: switchOutput, gain: 1)
         let engine = BridgeEngine()
         engine.onPhase = { [weak self] phase in
@@ -87,7 +90,7 @@ final class BridgeModel: ObservableObject {
         engine.onStats = { [weak self] stats, capture in
             let trimmed = capture?.trimmed ?? 0
             DispatchQueue.main.async {
-                self?.detail = String(format: "%d kbit/s LDAC · %d skips", ldacLadderKbps[stats.level], trimmed + stats.dropped)
+                self?.detail = String(format: "%d kbit/s · %d skips", stats.targetKbps, trimmed + stats.dropped)
             }
         }
 
@@ -122,8 +125,8 @@ final class BridgeModel: ObservableObject {
         case .connecting: status = "Connecting…"
         case .takingOver: status = "Taking over from macOS audio…"
         case .discovering: status = "Reading supported codecs…"
-        case .configuring: status = "Setting up LDAC…"
-        case let .streaming(rate): status = "Streaming LDAC · \(rate / 1000) kHz"
+        case .configuring: status = "Setting up the stream…"
+        case let .streaming(codec, rate): status = "Streaming \(codec) · \(rate / 1000) kHz"
         case .finished: status = "Not connected"
         }
     }
@@ -204,7 +207,15 @@ struct BridgeView: View {
             }
             .disabled(model.running)
 
-            Picker("Quality", selection: $model.quality) {
+            Picker("Codec", selection: $model.codec) {
+                Text("Automatic (best available)").tag("")
+                ForEach(CodecKind.allCases) { kind in
+                    Text(kind.name).tag(kind.rawValue)
+                }
+            }
+            .disabled(model.running)
+
+            Picker("LDAC quality", selection: $model.quality) {
                 ForEach(BridgeQuality.allCases) { quality in
                     Text(quality.label).tag(quality)
                 }

@@ -19,8 +19,6 @@ struct Capability {
 struct VendorCodec: Equatable {
     let vendor: UInt32
     let codec: UInt16
-
-    static let ldac = VendorCodec(vendor: 0x012D, codec: 0x00AA)
 }
 
 struct Endpoint {
