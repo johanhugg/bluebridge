@@ -57,7 +57,7 @@ Microphone or System Audio Recording permission for the capture modes.
 ## How it works
 
 The public IOBluetooth L2CAP API is broken on current macOS: it is a wrapper
-over CoreBluetooth and closes the channel as soon as it opens. The probe
+over CoreBluetooth and closes the channel as soon as it opens. BlueBridge
 instead uses the private classes underneath, declared in
 `Sources/BluetoothPrivate`:
 
@@ -67,7 +67,7 @@ instead uses the private classes underneath, declared in
   must keep a strong reference to the `CBL2CAPChannel`, or it is released and
   closed immediately.
 - The manager's client-side `tccApproved` flag is never set for a bare classic
-  manager, so the probe sets it. `bluetoothd` still does its own permission check.
+  manager, so BlueBridge sets it. `bluetoothd` still does its own permission check.
 
 - `connectL2CAPCallback` is `(CBL2CAPChannel *, NSInteger result)`, not an `NSError`.
 - `bluetoothd` allows one channel per PSM per session (a second open returns
