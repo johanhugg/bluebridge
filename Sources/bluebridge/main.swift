@@ -96,14 +96,7 @@ engine.onEndpoints = { endpoints in
     }
 }
 if debug {
-    engine.onStats = { stats, capture in
-        let capture = capture?.takeDiagnostics()
-        print(String(
-            format: "t=%3.0fs %4.0f kbit/s target=%d drop=%d blocked=%3.0fms gap=%3.0fms enc=%4.1fms backlog=%3.0fms cbgap=%3.0fms",
-            stats.seconds, stats.kbps, stats.targetKbps, stats.dropped, stats.blockedMs, stats.maxGapMs, stats.maxEncodeMs,
-            capture?.backlogMs ?? 0, capture?.callbackGapMs ?? 0
-        ))
-    }
+    engine.onStats = { stats, capture in print(statsLine(stats, capture)) }
 }
 signal(SIGINT) { _ in stopRequested = true }
 

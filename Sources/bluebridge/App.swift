@@ -87,8 +87,10 @@ final class BridgeModel: ObservableObject {
             let names = endpoints.compactMap { $0.codecInfo }.map { describeCodec($0).components(separatedBy: "  ").first ?? "" }
             DispatchQueue.main.async { self?.codecs = names }
         }
+        engine.log = { FileLog.shared.write($0) }
         engine.onStats = { [weak self] stats, capture in
             let trimmed = capture?.trimmed ?? 0
+            FileLog.shared.write(statsLine(stats, capture))
             DispatchQueue.main.async {
                 self?.detail = String(format: "%d kbit/s · %d skips", stats.targetKbps, trimmed + stats.dropped)
             }
@@ -103,6 +105,7 @@ final class BridgeModel: ObservableObject {
             } catch {
                 message = "\(error)"
             }
+            FileLog.shared.write(message.isEmpty ? "Disconnected." : "Stopped: \(message)")
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.running = false
